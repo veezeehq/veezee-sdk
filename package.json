@@ -1,0 +1,51 @@
+{
+  "name": "@veezee/sdk",
+  "version": "0.1.2",
+  "description": "Typed REST client and CLI for the Veezee API: LinkedIn data for AI agents, metered in credits with per-call receipts.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Veezee <hello@veezee.io>",
+  "homepage": "https://veezee.io",
+  "bugs": "https://github.com/veezeehq/veezee-sdk/issues",
+  "keywords": [
+    "veezee",
+    "linkedin",
+    "api",
+    "sdk",
+    "cli",
+    "agent",
+    "mcp"
+  ],
+  "bin": {
+    "veezee": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "skills"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "provenance": false
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "tsc -p tsconfig.test.json && node --test dist-test/test/client.test.js",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "typescript": "^5.6.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/veezeehq/veezee-sdk.git"
+  }
+}
