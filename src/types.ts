@@ -1,4 +1,5 @@
-// Hand-written types mirroring public/openapi.json (Veezee API v1.1).
+// Hand-written types mirroring public/openapi.json (Veezee API v2, the
+// multi-platform reframe: keyless-first auth, /v1/linkedin/* routes).
 // Field names, nullability, and envelope shape are copied 1:1 from the
 // frozen contract (component schemas). Keep in sync with the OpenAPI file;
 // do not import from the server repo (the SDK is standalone).
@@ -6,7 +7,6 @@
 // --- tool / operation names ---
 
 export const TOOL_NAMES = [
-  "provision",
   "resolve_url",
   "get_profile",
   "search_people",
@@ -22,7 +22,7 @@ export const ERROR_CODES = [
   "INVALID_INPUT",
   "NOT_FOUND",
   "UNAUTHORIZED",
-  "PROVISION_REQUIRED",
+  "NOT_ENTITLED",
   "INSUFFICIENT_CREDITS",
   "QUOTE_EXCEEDS_MAX_CREDITS",
   "IDEMPOTENCY_KEY_REQUIRED",
@@ -33,7 +33,6 @@ export const ERROR_CODES = [
   "BUDGET_EXHAUSTED",
   "UPSTREAM_UNAVAILABLE",
   "PAYLOAD_TOO_LARGE",
-  "ORIGIN_FORBIDDEN",
   "INTERNAL",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -49,9 +48,36 @@ export interface VeezeeErrorShape {
   retry_after_seconds?: number;
   valid_values?: string[];
   claim_url?: string;
-  provision_hint?: string;
   /** Present when a payment can fix this error; give this link to your human. */
   upgrade_url?: string;
+  /** Credits the failed call needs; set when a reserve fails on balance. */
+  credits_required?: number;
+  /** Machine-readable purchase offer; travels with upgrade_url. */
+  offer?: OfferV1;
+}
+
+/** Machine-readable purchase offer attached to payment-fixable errors. */
+export interface OfferV1 {
+  offer_version: 1;
+  reason: ErrorCode;
+  currency: "usd";
+  /** Which pack to lead with. */
+  recommended?: "flex" | "production";
+  packs: Array<{
+    pack: "flex" | "production";
+    mode: "payment" | "subscription";
+    price_usd_cents: number;
+    credits?: number;
+    credits_per_month?: number;
+    /** Short label for when this pack fits. */
+    when?: string;
+  }>;
+  rails: Array<"stripe_checkout">;
+  /** Same account-bound capability as upgrade_url. */
+  checkout_url: string;
+  /** How to resume the failed call after paying; truthful per code. */
+  resume: string;
+  refund_policy: string;
 }
 
 // --- input args (one per tool with parameters) ---
@@ -86,7 +112,7 @@ export interface SearchPeopleArgs {
   current_company?: string;
   /** Same accepted forms as current_company. */
   past_company?: string;
-  /** How many results to return. 1-30 (trial keys max 10). Default 10. */
+  /** How many results to return. 1-30 (keyless and trial keys max 10). Default 10. */
   limit?: number;
   /** Cursor from a previous page. */
   cursor?: string;
@@ -95,14 +121,14 @@ export interface SearchPeopleArgs {
 }
 
 export interface GetCompanyArgs {
-  /** Company URL, slug (after /company/), or numeric LinkedIn company id. */
+  /** Company URL, slug (after /company/), or website domain (e.g. 'microsoft.com'). */
   identifier: string;
   freshness?: Freshness;
   max_credits?: number;
 }
 
 export interface GetPostsArgs {
-  /** Person or company URL, slug, or URN. */
+  /** Person or company URL, slug, URN, or company website domain. */
   identifier: string;
   /** Cursor from a previous page for older posts. */
   cursor?: string;
@@ -112,12 +138,6 @@ export interface GetPostsArgs {
 
 export interface CheckoutArgs {
   pack: "flex" | "production";
-}
-
-export interface ClaimArgs {
-  /** Single-use token from a provision response's claim_url. */
-  token: string;
-  email?: string;
 }
 
 // --- shared envelope fragments ---
@@ -136,6 +156,8 @@ export interface UsageBlock {
   credits_quoted: number;
   credits_charged: number;
   balance_remaining: number | null;
+  /** Present on keyless calls: what budget the call drew from and how to get a key with its own balance. */
+  keyless_hint?: string;
 }
 
 export interface Location {
@@ -150,7 +172,7 @@ interface EnvelopeBase<Entity extends string, Common, PlatformFields> {
   platform: "linkedin";
   canonical_url: string | null;
   data_as_of: string | null;
-  schema_version: "1";
+  schema_version: "2";
   common: Common;
   platform_fields: PlatformFields;
   freshness: FreshnessBlock | null;
@@ -347,6 +369,8 @@ export interface ReceiptSummary {
 
 export interface UsageCommon {
   plan: "trial" | "payg" | "flex" | "production";
+  /** Platforms this account's key may call. Grants are explicit; write to hello@veezee.io to enable more. */
+  platforms: string[];
   balance_remaining: number;
   realtime_ops_used: number;
   /** Null means unlimited (paid plans). */
@@ -354,42 +378,18 @@ export interface UsageCommon {
   concurrent_limit: number;
   /** Up to the last 10 charges. */
   recent_receipts: ReceiptSummary[];
-  /** Present on trial accounts: claim to keep the account and add credits. */
+  /** Present on trial accounts: open to attach an email so the account can be recovered if the key is lost. */
   claim_url: string | null;
   /** Give this link to your human to add credits or upgrade; purchases credit THIS account with no login. */
   upgrade_url: string;
+  /** Give this link to your human to change or cancel a paid plan in the Stripe billing portal. Valid at least 24 hours; call get_usage again for a fresh one. */
+  manage_url: string;
 }
 
 export type UsageEnvelope = EnvelopeBase<"usage", UsageCommon, Record<string, never>>;
 
-// --- provision ---
-
-export interface ProvisionCommon {
-  account_id: string;
-  /** Shown exactly once. Store it; send as 'Authorization: Bearer <key>'. */
-  api_key: string;
-  plan: "trial";
-  credits_granted: number;
-  /** Open to attach an email or payment and keep the account. */
-  claim_url: string;
-  /** Give this link to your human to add credits or upgrade; purchases credit THIS account with no login. */
-  upgrade_url: string;
-  /** What to do next, written for the calling agent. */
-  instructions: string;
-}
-
-export type ProvisionEnvelope = EnvelopeBase<"provision", ProvisionCommon, Record<string, never>>;
-
-// --- checkout / claim (billing convenience routes, live but not yet in openapi.json) ---
+// --- checkout (billing convenience route, live but not yet in openapi.json) ---
 
 export interface CheckoutResult {
   checkout_url: string;
-}
-
-export interface ClaimResult {
-  account_id: string;
-  status: "claimed";
-  email: string | null;
-  email_verified: boolean;
-  note: string;
 }

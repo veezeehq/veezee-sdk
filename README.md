@@ -12,20 +12,17 @@ Node 20+ required.
 
 ## Quickstart
 
-No signup, no card: `provision()` gets you a free trial key (500 credits).
+No signup, no card, no key: every data call works with no `Authorization` header at all, under a small free per-IP daily budget.
 
 ```ts
 import { VeezeeClient } from "@veezee/sdk";
 
 const client = new VeezeeClient();
-const { common } = await client.provision();
-console.log("key:", common.api_key); // shown once, store it
-
-const profile = await client.getProfile({ identifier: "williamhgates" });
+const profile = await client.linkedin.getProfile({ identifier: "williamhgates" });
 console.log(profile.common.full_name, profile.common.headline);
 ```
 
-Already have a key? Pass it in directly and skip `provision()`:
+That is the whole starting point: `new VeezeeClient()` with no arguments. When you outgrow the keyless budget, calls throw a payment-fixable `VeezeeError` carrying `upgrade_url` (buy a key at [veezee.io/upgrade](https://veezee.io/upgrade), no login required). Pass the new key in and keep going:
 
 ```ts
 const client = new VeezeeClient({ apiKey: process.env.VEEZEE_API_KEY });
@@ -33,36 +30,36 @@ const client = new VeezeeClient({ apiKey: process.env.VEEZEE_API_KEY });
 
 ## Auth
 
-Every method after `provision()` sends `Authorization: Bearer <apiKey>`. `provision()` and `claim()` need no key. Calling `provision()` stores the new key on the client instance, so subsequent calls on the same client work immediately.
+Every call sends `Authorization: Bearer <apiKey>` when `apiKey` is set, and no `Authorization` header at all otherwise (keyless). `get_usage` is the one exception: it always needs a key, since a keyless caller has no account to report on.
 
-## The seven methods
+## The API surface
+
+Platform tools live under `client.linkedin`; account/billing tools (platform-independent) are top-level:
 
 ```ts
-await client.provision();
-// -> ProvisionEnvelope { common: { api_key, credits_granted, claim_url, ... } }
+await client.linkedin.getProfile({ identifier: "williamhgates", sections: ["experience", "education"] });
+// -> PersonEnvelope { common: { full_name, headline, experience, ... } }
+
+await client.linkedin.searchPeople({ keywords: "CTO", current_company: "anthropic", limit: 20 });
+// -> PeopleSearchEnvelope { common: { results, cursor, total_matches } }
+
+await client.linkedin.getCompany({ identifier: "microsoft" });
+// -> CompanyEnvelope { common: { name, industry, employee_count, ... } }
+
+await client.linkedin.getPosts({ identifier: "microsoft" });
+// -> PostsEnvelope { common: { results, cursor, author_type } }
 
 await client.resolveUrl({ url: "https://www.linkedin.com/in/williamhgates" });
 // -> UrlResolutionEnvelope { common: { type: "person", id, handle, canonical_url } }
 
-await client.getProfile({ identifier: "williamhgates", sections: ["experience", "education"] });
-// -> PersonEnvelope { common: { full_name, headline, experience, ... } }
-
-await client.searchPeople({ keywords: "CTO", current_company: "anthropic", limit: 20 });
-// -> PeopleSearchEnvelope { common: { results, cursor, total_matches } }
-
-await client.getCompany({ identifier: "microsoft" });
-// -> CompanyEnvelope { common: { name, industry, employee_count, ... } }
-
-await client.getPosts({ identifier: "microsoft" });
-// -> PostsEnvelope { common: { results, cursor, author_type } }
-
 await client.getUsage();
-// -> UsageEnvelope { common: { plan, balance_remaining, recent_receipts } }
+// -> UsageEnvelope { common: { plan, platforms, balance_remaining, recent_receipts, upgrade_url, manage_url } }
+
+await client.checkout({ pack: "flex" | "production" });
+// -> { checkout_url } — works keyless too: paying mints a fresh account and its key
 ```
 
-`checkout({ pack: "flex" | "production" })` and `claim({ token, email? })` are also available for the billing/claim flow (see `veezee.io/pricing` and a `provision()` response's `claim_url`).
-
-Every response is an **envelope**: `{ entity, platform, canonical_url, data_as_of, schema_version, common, platform_fields, freshness, usage }`. `usage.credits_charged` and `usage.receipt_id` are on every call; `freshness` tells you how old the data is.
+Every response is an **envelope**: `{ entity, platform, canonical_url, data_as_of, schema_version, common, platform_fields, freshness, usage }`. `usage.credits_charged` and `usage.receipt_id` are on every call; `freshness` tells you how old the data is. Keyless responses also carry `usage.keyless_hint`, explaining what budget the call drew from.
 
 ## Error handling
 
@@ -72,7 +69,7 @@ Non-2xx responses throw a typed `VeezeeError` (extends `Error`) carrying the API
 import { VeezeeError } from "@veezee/sdk";
 
 try {
-  await client.getProfile({ identifier: "someone" });
+  await client.linkedin.getProfile({ identifier: "someone" });
 } catch (err) {
   if (err instanceof VeezeeError) {
     console.error(err.code, err.message); // message is a next-turn instruction
@@ -85,21 +82,22 @@ try {
 
 The client retries `RATE_LIMITED`, `CONCURRENCY_LIMIT`, `UPSTREAM_UNAVAILABLE`, `INTERNAL`, and network/timeout failures up to 3 attempts with exponential backoff, honoring `retry_after_seconds` when present. Every metered call gets one `Idempotency-Key` (UUID), reused across its own retries: retries never double-charge. Terminal errors (bad input, insufficient credits, auth) throw immediately without retrying.
 
+Errors a payment can fix also carry `upgrade_url` (give it to your human), `credits_required` (on `INSUFFICIENT_CREDITS`: the credits the call needed), and `offer` (typed `OfferV1`): pack prices, `checkout_url` (the same link as `upgrade_url`), and `resume`, which says exactly how to retry after payment.
+
 ## CLI
 
 The package ships a `veezee` bin (noun-verb, mirrors the methods above):
 
 ```
-veezee provision
-veezee resolve <url>
-veezee profile get <identifier> [--sections a,b] [--realtime]
-veezee people search [--keywords x] [--title x] [--company x] [--limit n]
-veezee company get <identifier>
-veezee posts get <identifier>
+veezee linkedin profile get <identifier> [--sections a,b] [--realtime]
+veezee linkedin search [--keywords x] [--title x] [--company x] [--limit n]
+veezee linkedin company get <identifier>
+veezee linkedin posts get <identifier>
+veezee resolve-url <url>
 veezee usage
 ```
 
-Add `--json` on any command for machine-readable output (the raw envelope). Auth via `--key <apiKey>` or the `VEEZEE_API_KEY` env var. `--base-url` overrides the API host. Exit codes: `0` success, `1` failure, `2` usage error, `4` auth required. Run `veezee --help` (or no args) for examples.
+Add `--json` on any command for machine-readable output (the raw envelope). Auth via `--key <apiKey>` or the `VEEZEE_API_KEY` env var — omit both for keyless calls. `--base-url` overrides the API host. Exit codes: `0` success, `1` failure, `2` usage error, `4` auth required. Run `veezee --help` (or no args) for examples.
 
 ## Agent skills
 
@@ -125,7 +123,3 @@ CI should run exactly this sequence (`npm ci && npm run build && npm test`) on N
 ## Docs
 
 Full API reference: https://veezee.io/docs
-
-## About this repository
-
-This is the source mirror of `@veezee/sdk`, synced from our development monorepo at each release. Issues and discussions are welcome here; the npm package is the canonical artifact.
