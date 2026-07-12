@@ -49,6 +49,7 @@ function personEnvelope(): PersonEnvelope {
       source_retrieved_at: "2026-07-12T00:00:00Z",
       served_at: "2026-07-12T00:00:01Z",
       cache_age_seconds: 1,
+      served_from_cache: true,
       freshness_requested: "recent",
       freshness_served: "recent",
     },
@@ -222,7 +223,7 @@ test("client.resolveUrl() hits GET /v1/resolve-url and works keyless", async () 
     },
   });
   const envelope = await client.resolveUrl({ url: "https://www.linkedin.com/in/example" });
-  assert.equal(seen.path, "/v1/resolve-url");
+  assert.equal(seen.path, "/v1/linkedin/resolve-url");
   assert.equal(seen.auth, undefined);
   assert.equal(envelope.common.type, "person");
   assert.equal(envelope.usage.keyless_hint, "Drew from the per-IP daily budget. Buy a key for your own balance: https://veezee.io/upgrade");

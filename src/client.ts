@@ -12,16 +12,36 @@ import type {
   PeopleSearchEnvelope,
   PersonEnvelope,
   PostsEnvelope,
+  RedditGetPostArgs,
+  RedditGetSubredditArgs,
+  RedditGetSubredditPostsArgs,
+  RedditGetUserArgs,
+  RedditPostsEnvelope,
+  RedditResolveUrlArgs,
+  RedditSearchArgs,
+  RedditSearchEnvelope,
+  RedditThreadEnvelope,
+  RedditUserEnvelope,
   ResolveUrlArgs,
   SearchPeopleArgs,
+  SubredditEnvelope,
   UrlResolutionEnvelope,
   UsageEnvelope,
   VeezeeErrorShape,
+  XGetProfileArgs,
+  XGetTweetArgs,
+  XGetTweetsArgs,
+  XProfileEnvelope,
+  XResolveUrlArgs,
+  XSearchArgs,
+  XSearchEnvelope,
+  XTweetEnvelope,
+  XTweetsEnvelope,
 } from "./types.js";
 
 const DEFAULT_BASE_URL = "https://api.veezee.io";
 // Keep in sync with package.json "version"; the test suite asserts they match.
-export const SDK_VERSION = "0.2.0";
+export const SDK_VERSION = "0.3.0";
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_ATTEMPTS = 3;
 const RETRIABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
@@ -143,6 +163,25 @@ export interface LinkedInNamespace {
   getPosts(args: GetPostsArgs): Promise<PostsEnvelope>;
 }
 
+/** Reddit platform namespace: client.reddit.<method>(...). */
+export interface RedditNamespace {
+  search(args: RedditSearchArgs): Promise<RedditSearchEnvelope>;
+  getSubreddit(args: RedditGetSubredditArgs): Promise<SubredditEnvelope>;
+  getSubredditPosts(args: RedditGetSubredditPostsArgs): Promise<RedditPostsEnvelope>;
+  getUser(args: RedditGetUserArgs): Promise<RedditUserEnvelope>;
+  getPost(args: RedditGetPostArgs): Promise<RedditThreadEnvelope>;
+  resolveUrl(args: RedditResolveUrlArgs): Promise<UrlResolutionEnvelope>;
+}
+
+/** X (formerly Twitter) platform namespace: client.x.<method>(...). */
+export interface XNamespace {
+  search(args: XSearchArgs): Promise<XSearchEnvelope>;
+  getProfile(args: XGetProfileArgs): Promise<XProfileEnvelope>;
+  getTweets(args: XGetTweetsArgs): Promise<XTweetsEnvelope>;
+  getTweet(args: XGetTweetArgs): Promise<XTweetEnvelope>;
+  resolveUrl(args: XResolveUrlArgs): Promise<UrlResolutionEnvelope>;
+}
+
 export class VeezeeClient {
   apiKey?: string;
   baseUrl: string;
@@ -151,6 +190,10 @@ export class VeezeeClient {
   private readonly fetchImpl: typeof globalThis.fetch;
   /** LinkedIn platform namespace: client.linkedin.<method>(...). */
   readonly linkedin: LinkedInNamespace;
+  /** Reddit platform namespace: client.reddit.<method>(...). */
+  readonly reddit: RedditNamespace;
+  /** X (formerly Twitter) platform namespace: client.x.<method>(...). */
+  readonly x: XNamespace;
 
   constructor(options: VeezeeClientOptions = {}) {
     this.apiKey = options.apiKey;
@@ -167,6 +210,21 @@ export class VeezeeClient {
       searchPeople: (args) => this.searchPeople(args),
       getCompany: (args) => this.getCompany(args),
       getPosts: (args) => this.getPosts(args),
+    };
+    this.reddit = {
+      search: (args) => this.redditSearch(args),
+      getSubreddit: (args) => this.getSubreddit(args),
+      getSubredditPosts: (args) => this.getSubredditPosts(args),
+      getUser: (args) => this.getUser(args),
+      getPost: (args) => this.getPost(args),
+      resolveUrl: (args) => this.redditResolveUrl(args),
+    };
+    this.x = {
+      search: (args) => this.xSearch(args),
+      getProfile: (args) => this.getXProfile(args),
+      getTweets: (args) => this.getTweets(args),
+      getTweet: (args) => this.getTweet(args),
+      resolveUrl: (args) => this.xResolveUrl(args),
     };
   }
 
@@ -226,9 +284,9 @@ export class VeezeeClient {
     throw lastError;
   }
 
-  /** GET /v1/resolve-url. Costs 2 credits. Works keyless (small per-IP daily budget). */
+  /** GET /v1/linkedin/resolve-url. Costs 2 credits. Works keyless (small per-IP daily budget). */
   async resolveUrl(args: ResolveUrlArgs): Promise<UrlResolutionEnvelope> {
-    return this.request("GET", "/v1/resolve-url", { query: { url: args.url }, idempotent: true });
+    return this.request("GET", "/v1/linkedin/resolve-url", { query: { url: args.url }, idempotent: true });
   }
 
   /** GET /v1/linkedin/profiles. Costs 4 credits base (+2 per section beyond 2, +2 for
@@ -280,6 +338,129 @@ export class VeezeeClient {
       query: { identifier: args.identifier, cursor: args.cursor, freshness: args.freshness, max_credits: args.max_credits },
       idempotent: true,
     });
+  }
+
+  /** GET /v1/reddit/search. Costs 6 credits per page. Works keyless (small per-IP daily budget). */
+  private async redditSearch(args: RedditSearchArgs): Promise<RedditSearchEnvelope> {
+    return this.request("GET", "/v1/reddit/search", {
+      query: {
+        query: args.query,
+        type: args.type,
+        sort: args.sort,
+        range: args.range,
+        cursor: args.cursor,
+        freshness: args.freshness,
+        max_credits: args.max_credits,
+      },
+      idempotent: true,
+    });
+  }
+
+  /** GET /v1/reddit/subreddits. Costs 4 credits base (+2 with include_settings). Works keyless (small per-IP daily budget). */
+  private async getSubreddit(args: RedditGetSubredditArgs): Promise<SubredditEnvelope> {
+    return this.request("GET", "/v1/reddit/subreddits", {
+      query: {
+        subreddit_name: args.subreddit_name,
+        include_settings: args.include_settings,
+        freshness: args.freshness,
+        max_credits: args.max_credits,
+      },
+      idempotent: true,
+    });
+  }
+
+  /** GET /v1/reddit/subreddit-posts. Costs 4 credits per page. Works keyless (small per-IP daily budget). */
+  private async getSubredditPosts(args: RedditGetSubredditPostsArgs): Promise<RedditPostsEnvelope> {
+    return this.request("GET", "/v1/reddit/subreddit-posts", {
+      query: {
+        subreddit_name: args.subreddit_name,
+        sort: args.sort,
+        range: args.range,
+        cursor: args.cursor,
+        freshness: args.freshness,
+        max_credits: args.max_credits,
+      },
+      idempotent: true,
+    });
+  }
+
+  /** GET /v1/reddit/users. Costs 4 credits base, +2 per extra section (max 2). Works keyless (small per-IP daily budget). */
+  private async getUser(args: RedditGetUserArgs): Promise<RedditUserEnvelope> {
+    return this.request("GET", "/v1/reddit/users", {
+      query: {
+        username: args.username,
+        sections: args.sections,
+        freshness: args.freshness,
+        max_credits: args.max_credits,
+      },
+      idempotent: true,
+    });
+  }
+
+  /** GET /v1/reddit/posts. Costs 4 credits for up to 10 ids, +1 per further 10 ids;
+   * +4 credits for detail 'full' (one id only). Works keyless (small per-IP daily budget). */
+  private async getPost(args: RedditGetPostArgs): Promise<RedditThreadEnvelope> {
+    return this.request("GET", "/v1/reddit/posts", {
+      query: {
+        post_ids: args.post_ids,
+        detail: args.detail,
+        comment_id: args.comment_id,
+        sort: args.sort,
+        cursor: args.cursor,
+        freshness: args.freshness,
+        max_credits: args.max_credits,
+      },
+      idempotent: true,
+    });
+  }
+
+  /** GET /v1/reddit/resolve-url. Costs 2 credits. Works keyless (small per-IP daily budget). */
+  private async redditResolveUrl(args: RedditResolveUrlArgs): Promise<UrlResolutionEnvelope> {
+    return this.request("GET", "/v1/reddit/resolve-url", { query: { url: args.url }, idempotent: true });
+  }
+
+  /** GET /v1/x/search. Costs 6 credits per page. Works keyless (small per-IP daily budget). */
+  private async xSearch(args: XSearchArgs): Promise<XSearchEnvelope> {
+    return this.request("GET", "/v1/x/search", {
+      query: { query: args.query, type: args.type, cursor: args.cursor, freshness: args.freshness, max_credits: args.max_credits },
+      idempotent: true,
+    });
+  }
+
+  /** GET /v1/x/profiles. Costs 4 credits. Works keyless (small per-IP daily budget). */
+  private async getXProfile(args: XGetProfileArgs): Promise<XProfileEnvelope> {
+    return this.request("GET", "/v1/x/profiles", {
+      query: { identifier: args.identifier, by: args.by, freshness: args.freshness, max_credits: args.max_credits },
+      idempotent: true,
+    });
+  }
+
+  /** GET /v1/x/tweets. Costs 4 credits per page. Works keyless (small per-IP daily budget). */
+  private async getTweets(args: XGetTweetsArgs): Promise<XTweetsEnvelope> {
+    return this.request("GET", "/v1/x/tweets", {
+      query: {
+        identifier: args.identifier,
+        mode: args.mode,
+        include_retweets: args.include_retweets,
+        cursor: args.cursor,
+        freshness: args.freshness,
+        max_credits: args.max_credits,
+      },
+      idempotent: true,
+    });
+  }
+
+  /** GET /v1/x/tweet. Costs 4 credits. Works keyless (small per-IP daily budget). */
+  private async getTweet(args: XGetTweetArgs): Promise<XTweetEnvelope> {
+    return this.request("GET", "/v1/x/tweet", {
+      query: { tweet_id: args.tweet_id, freshness: args.freshness, max_credits: args.max_credits },
+      idempotent: true,
+    });
+  }
+
+  /** GET /v1/x/resolve-url. Costs 2 credits. Works keyless (small per-IP daily budget). */
+  private async xResolveUrl(args: XResolveUrlArgs): Promise<UrlResolutionEnvelope> {
+    return this.request("GET", "/v1/x/resolve-url", { query: { url: args.url }, idempotent: true });
   }
 
   /** GET /v1/usage. Free; exempt from the per-minute rate limit. Requires a key: keyless

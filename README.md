@@ -1,6 +1,6 @@
 # @veezee/sdk
 
-Typed REST client and CLI for the [Veezee API](https://veezee.io): LinkedIn data for AI agents (profiles, people search, companies, posts), metered in credits with per-call receipts. Zero runtime dependencies, built on Node 20's global `fetch`.
+Typed REST client and CLI for the [Veezee API](https://veezee.io): LinkedIn, Reddit, and X (formerly Twitter) data for AI agents, metered in credits with per-call receipts. Zero runtime dependencies, built on Node 20's global `fetch`. Current version: 0.3.0.
 
 ## Install
 
@@ -34,7 +34,7 @@ Every call sends `Authorization: Bearer <apiKey>` when `apiKey` is set, and no `
 
 ## The API surface
 
-Platform tools live under `client.linkedin`; account/billing tools (platform-independent) are top-level:
+Platform tools live under `client.linkedin`, `client.reddit`, and `client.x`; account/billing tools (platform-independent) are top-level:
 
 ```ts
 await client.linkedin.getProfile({ identifier: "williamhgates", sections: ["experience", "education"] });
@@ -49,8 +49,21 @@ await client.linkedin.getCompany({ identifier: "microsoft" });
 await client.linkedin.getPosts({ identifier: "microsoft" });
 // -> PostsEnvelope { common: { results, cursor, author_type } }
 
+await client.reddit.search({ query: "notion alternative", type: "comments" });
+// -> RedditSearchEnvelope { common: { type: "comments", comments, cursor, returned_count } }
+
+await client.reddit.getSubredditPosts({ subreddit_name: "selfhosted", sort: "new" });
+// -> RedditPostsEnvelope { common: { results, cursor, returned_count } }
+
+await client.x.getProfile({ identifier: "nasa" });
+// -> XProfileEnvelope { common: { screen_name, name, followers, description, ... } }
+
+await client.x.search({ query: "veezee api", type: "recent" });
+// -> XSearchEnvelope { common: { type: "recent", tweets, cursor, returned_count } }
+
 await client.resolveUrl({ url: "https://www.linkedin.com/in/williamhgates" });
 // -> UrlResolutionEnvelope { common: { type: "person", id, handle, canonical_url } }
+// client.reddit.resolveUrl and client.x.resolveUrl work the same way for their own URLs.
 
 await client.getUsage();
 // -> UsageEnvelope { common: { plan, platforms, balance_remaining, recent_receipts, upgrade_url, manage_url } }
@@ -93,9 +106,18 @@ veezee linkedin profile get <identifier> [--sections a,b] [--realtime]
 veezee linkedin search [--keywords x] [--title x] [--company x] [--limit n]
 veezee linkedin company get <identifier>
 veezee linkedin posts get <identifier>
+veezee reddit search <query> [--type posts|comments|subreddits|users] [--sort x] [--range x]
+veezee reddit subreddit-posts <name> [--sort x] [--range x]
+veezee reddit user <username> [--sections comments,posts,subreddits]
+veezee reddit post <id1,id2,...> [--detail concise|full] [--comment-id x]
+veezee x search <query> [--type recent|popular|people]
+veezee x profile <identifier> [--by screen_name|id]
+veezee x tweets <identifier> [--mode posts|posts_and_replies|highlights] [--no-retweets]
 veezee resolve-url <url>
 veezee usage
 ```
+
+For example, `veezee reddit search "notion alternative" --type comments` or `veezee x profile nasa`. Every platform namespace also has its own `resolve-url`: `veezee reddit resolve-url <url>`, `veezee x resolve-url <url>`.
 
 Add `--json` on any command for machine-readable output (the raw envelope). Auth via `--key <apiKey>` or the `VEEZEE_API_KEY` env var — omit both for keyless calls. `--base-url` overrides the API host. Exit codes: `0` success, `1` failure, `2` usage error, `4` auth required. Run `veezee --help` (or no args) for examples.
 

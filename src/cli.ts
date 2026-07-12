@@ -1,10 +1,23 @@
 #!/usr/bin/env node
 // The `veezee` CLI: noun-verb mirror of the REST/MCP tools (design-canon.md
-// §2). Platform tools live under `veezee linkedin <verb>`; chassis tools
-// (resolve-url, usage) are top-level. stdout = data, stderr = messages.
+// §2). Platform tools live under `veezee <linkedin|reddit|x> <verb>`; chassis
+// tools (resolve-url, usage) are top-level. stdout = data, stderr = messages.
 // Exit codes: 0 success, 1 failure, 2 usage error, 4 auth required.
 import { SDK_VERSION, VeezeeClient, VeezeeError } from "./client.js";
-import type { Freshness, ProfileSection } from "./types.js";
+import type {
+  Freshness,
+  ProfileSection,
+  RedditPostDetail,
+  RedditRange,
+  RedditSearchSort,
+  RedditSearchType,
+  RedditSubredditSort,
+  RedditThreadSort,
+  RedditUserSection,
+  XIdentifierBy,
+  XSearchType,
+  XTimelineMode,
+} from "./types.js";
 
 const NO_COLOR = Boolean(process.env.NO_COLOR) || !process.stdout.isTTY;
 
@@ -12,10 +25,11 @@ function bold(s: string): string {
   return NO_COLOR ? s : `\x1b[1m${s}\x1b[0m`;
 }
 
-const HELP = `${bold("veezee")} - CLI for the Veezee API (LinkedIn data for AI agents)
+const HELP = `${bold("veezee")} - CLI for the Veezee API (LinkedIn, Reddit, and X data for AI agents)
 
-No API key needed to start: every command below works with no key under a small
-free per-IP daily budget. Buy a key at https://veezee.io/upgrade when you hit the cap.
+No API key needed for LinkedIn: LinkedIn commands below work with no key under a
+small free per-IP daily budget. Reddit and X commands require a key. Buy one at
+https://veezee.io/upgrade.
 
 USAGE
   veezee <command> [subcommand] [args] [flags]
@@ -25,6 +39,17 @@ COMMANDS
   linkedin search [flags]            search people on LinkedIn
   linkedin company get <identifier>  fetch a company's LinkedIn page
   linkedin posts get <identifier>    fetch recent posts by a person or company
+  reddit search <query> [flags]      search Reddit posts, comments, subreddits, or users
+  reddit subreddit <name> [flags]    fetch subreddit details
+  reddit subreddit-posts <name> [flags]  fetch a subreddit's posts
+  reddit user <username> [flags]     fetch a Reddit user
+  reddit post <ids> [flags]          fetch Reddit posts by id, with optional discussion thread
+  reddit resolve-url <url>           identify a Reddit URL
+  x search <query> [flags]           search X (formerly Twitter)
+  x profile <identifier> [flags]     fetch an X profile
+  x tweets <identifier> [flags]      fetch an account's tweets
+  x tweet <tweet_id>                 fetch one tweet with full metrics
+  x resolve-url <url>                identify an X URL
   resolve-url <url>                  identify a LinkedIn URL (person/company/post)
   usage                              check credits, plan, and recent charges (requires a key)
 
@@ -37,6 +62,14 @@ GLOBAL FLAGS
 COMMAND FLAGS
   linkedin profile get --sections about,experience,education,skills --realtime
   linkedin search --keywords <text> --title <text> --company <text> --limit <n>
+  reddit search --type posts|comments|subreddits|users --sort <val> --range <val> --cursor <c>
+  reddit subreddit --include-settings
+  reddit subreddit-posts --sort <val> --range <val> --cursor <c>
+  reddit user --sections comments,posts,subreddits
+  reddit post --detail concise|full --comment-id <id> --sort <val> --cursor <c>
+  x search --type recent|popular|people --cursor <c>
+  x profile --by screen_name|id
+  x tweets --mode posts|posts_and_replies|highlights --no-retweets --cursor <c>
 
 EXAMPLES
   veezee resolve-url https://www.linkedin.com/in/williamhgates
@@ -44,6 +77,17 @@ EXAMPLES
   veezee linkedin search --keywords "CTO" --company anthropic --limit 20
   veezee linkedin company get microsoft --json
   veezee linkedin posts get microsoft
+  veezee reddit search "notion alternative" --type comments
+  veezee reddit subreddit selfhosted --include-settings
+  veezee reddit subreddit-posts selfhosted --sort new
+  veezee reddit user spez --sections comments,subreddits
+  veezee reddit post t3_1tbups6,t3_1tbuneg
+  veezee reddit resolve-url https://redd.it/1tbups6
+  veezee x search "veezee api"
+  veezee x profile nasa
+  veezee x tweets nasa --mode posts_and_replies --no-retweets
+  veezee x tweet 2054497961162478079
+  veezee x resolve-url https://x.com/nasa/status/2054497961162478079
   veezee usage --key vz_live_... --json
 
 EXIT CODES
@@ -206,6 +250,237 @@ async function main(): Promise<void> {
 
           default:
             throw new UsageError(`Usage: veezee linkedin <profile|search|company|posts> ...\n\n${HELP}`);
+        }
+      }
+
+      case "reddit": {
+        const [sub, ...redditRest] = rest;
+        switch (sub) {
+          case "search": {
+            const query = redditRest[0];
+            if (!query) throw new UsageError("Usage: veezee reddit search <query> [--type posts|comments|subreddits|users] [--sort <val>] [--range <val>]");
+            const envelope = await client.reddit.search({
+              query,
+              type: typeof flags.type === "string" ? (flags.type as RedditSearchType) : undefined,
+              sort: typeof flags.sort === "string" ? (flags.sort as RedditSearchSort) : undefined,
+              range: typeof flags.range === "string" ? (flags.range as RedditRange) : undefined,
+              cursor: typeof flags.cursor === "string" ? flags.cursor : undefined,
+            });
+            if (asJson) {
+              printJson(envelope);
+            } else {
+              const c = envelope.common;
+              if (c.type === "posts" && c.posts) {
+                for (const p of c.posts) process.stdout.write(`${p.title ?? "(no title)"}${p.author ? ` by ${p.author}` : ""} [${p.upvotes ?? 0} upvotes, ${p.comment_count ?? 0} comments]\n`);
+              } else if (c.type === "comments" && c.comments) {
+                for (const cm of c.comments) {
+                  const preview = (cm.content ?? "").replace(/\s+/g, " ").slice(0, 100);
+                  process.stdout.write(`${preview}${preview.length === 100 ? "…" : ""}\n`);
+                }
+              } else if (c.type === "subreddits" && c.subreddits) {
+                for (const s of c.subreddits) process.stdout.write(`r/${s.name}${s.subscribers !== null ? ` (${s.subscribers} subscribers)` : ""}\n`);
+              } else if (c.type === "users" && c.users) {
+                for (const u of c.users) process.stdout.write(`u/${u.username}${u.karma !== null ? ` (${u.karma} karma)` : ""}\n`);
+              }
+              process.stdout.write(`\n${c.returned_count} results. credits charged: ${envelope.usage.credits_charged}\n`);
+            }
+            return;
+          }
+
+          case "subreddit": {
+            const subredditName = redditRest[0];
+            if (!subredditName) throw new UsageError("Usage: veezee reddit subreddit <name> [--include-settings]");
+            const envelope = await client.reddit.getSubreddit({ subreddit_name: subredditName, include_settings: Boolean(flags["include-settings"]) });
+            if (asJson) {
+              printJson(envelope);
+            } else {
+              const c = envelope.common;
+              process.stdout.write(`r/${c.name}${c.title ? `: ${c.title}` : ""}\n`);
+              if (c.subscribers !== null) process.stdout.write(`subscribers: ${c.subscribers}\n`);
+              if (c.active_users !== null) process.stdout.write(`active now: ${c.active_users}\n`);
+              process.stdout.write(`url: ${c.url}\n`);
+              process.stdout.write(`credits charged: ${envelope.usage.credits_charged}\n`);
+            }
+            return;
+          }
+
+          case "subreddit-posts": {
+            const subredditName = redditRest[0];
+            if (!subredditName) throw new UsageError("Usage: veezee reddit subreddit-posts <name> [--sort <val>] [--range <val>]");
+            const envelope = await client.reddit.getSubredditPosts({
+              subreddit_name: subredditName,
+              sort: typeof flags.sort === "string" ? (flags.sort as RedditSubredditSort) : undefined,
+              range: typeof flags.range === "string" ? (flags.range as RedditRange) : undefined,
+              cursor: typeof flags.cursor === "string" ? flags.cursor : undefined,
+            });
+            if (asJson) {
+              printJson(envelope);
+            } else {
+              const c = envelope.common;
+              for (const p of c.results) process.stdout.write(`${p.title ?? "(no title)"}${p.author ? ` by ${p.author}` : ""} [${p.upvotes ?? 0} upvotes, ${p.comment_count ?? 0} comments]\n`);
+              process.stdout.write(`\n${c.returned_count} posts. credits charged: ${envelope.usage.credits_charged}\n`);
+            }
+            return;
+          }
+
+          case "user": {
+            const username = redditRest[0];
+            if (!username) throw new UsageError("Usage: veezee reddit user <username> [--sections comments,posts,subreddits]");
+            const sections = typeof flags.sections === "string" ? (flags.sections.split(",").filter(Boolean) as RedditUserSection[]) : undefined;
+            const envelope = await client.reddit.getUser({ username, sections });
+            if (asJson) {
+              printJson(envelope);
+            } else {
+              const c = envelope.common;
+              process.stdout.write(`u/${c.username}${c.karma !== null ? ` (${c.karma} karma)` : ""}\n`);
+              if (c.followers !== null) process.stdout.write(`followers: ${c.followers}\n`);
+              process.stdout.write(`url: ${c.url}\n`);
+              process.stdout.write(`credits charged: ${envelope.usage.credits_charged}\n`);
+            }
+            return;
+          }
+
+          case "post": {
+            const idsArg = redditRest[0];
+            if (!idsArg) throw new UsageError("Usage: veezee reddit post <id1,id2,...> [--detail concise|full] [--comment-id <id>] [--sort <val>]");
+            const postIds = idsArg.split(",").filter(Boolean);
+            const envelope = await client.reddit.getPost({
+              post_ids: postIds,
+              detail: typeof flags.detail === "string" ? (flags.detail as RedditPostDetail) : undefined,
+              comment_id: typeof flags["comment-id"] === "string" ? flags["comment-id"] : undefined,
+              sort: typeof flags.sort === "string" ? (flags.sort as RedditThreadSort) : undefined,
+              cursor: typeof flags.cursor === "string" ? flags.cursor : undefined,
+            });
+            if (asJson) {
+              printJson(envelope);
+            } else {
+              const c = envelope.common;
+              for (const p of c.posts) {
+                const preview = (p.content ?? "").replace(/\s+/g, " ").slice(0, 100);
+                process.stdout.write(`${p.title ?? "(no title)"}\n${preview}${preview.length === 100 ? "…" : ""}\n`);
+              }
+              if (c.comments) process.stdout.write(`\n${c.comments.length} comments in the discussion tree.\n`);
+              process.stdout.write(`credits charged: ${envelope.usage.credits_charged}\n`);
+            }
+            return;
+          }
+
+          case "resolve-url": {
+            const url = redditRest[0];
+            if (!url) throw new UsageError("Usage: veezee reddit resolve-url <url>");
+            const envelope = await client.reddit.resolveUrl({ url });
+            if (asJson) {
+              printJson(envelope);
+            } else {
+              const c = envelope.common;
+              process.stdout.write(`type: ${c.type}\nid: ${c.id ?? "-"}\nhandle: ${c.handle ?? "-"}\ncanonical_url: ${c.canonical_url ?? "-"}\n`);
+            }
+            return;
+          }
+
+          default:
+            throw new UsageError(`Usage: veezee reddit <search|subreddit|subreddit-posts|user|post|resolve-url> ...\n\n${HELP}`);
+        }
+      }
+
+      case "x": {
+        const [sub, ...xRest] = rest;
+        switch (sub) {
+          case "search": {
+            const query = xRest[0];
+            if (!query) throw new UsageError("Usage: veezee x search <query> [--type recent|popular|people]");
+            const envelope = await client.x.search({
+              query,
+              type: typeof flags.type === "string" ? (flags.type as XSearchType) : undefined,
+              cursor: typeof flags.cursor === "string" ? flags.cursor : undefined,
+            });
+            if (asJson) {
+              printJson(envelope);
+            } else {
+              const c = envelope.common;
+              if (c.type === "people" && c.people) {
+                for (const p of c.people) process.stdout.write(`@${p.screen_name ?? "?"}${p.name ? ` (${p.name})` : ""}\n`);
+              } else if (c.tweets) {
+                for (const t of c.tweets) {
+                  const preview = (t.text ?? "").replace(/\s+/g, " ").slice(0, 100);
+                  process.stdout.write(`[${t.created_at ?? "?"}] @${t.author?.screen_name ?? "?"}: ${preview}${preview.length === 100 ? "…" : ""}\n`);
+                }
+              }
+              process.stdout.write(`\n${c.returned_count} results. credits charged: ${envelope.usage.credits_charged}\n`);
+            }
+            return;
+          }
+
+          case "profile": {
+            const identifier = xRest[0];
+            if (!identifier) throw new UsageError("Usage: veezee x profile <identifier> [--by screen_name|id]");
+            const envelope = await client.x.getProfile({ identifier, by: typeof flags.by === "string" ? (flags.by as XIdentifierBy) : undefined });
+            if (asJson) {
+              printJson(envelope);
+            } else {
+              const c = envelope.common;
+              process.stdout.write(`@${c.screen_name}${c.name ? ` (${c.name})` : ""}\n`);
+              if (c.description) process.stdout.write(`${c.description}\n`);
+              if (c.followers !== null) process.stdout.write(`followers: ${c.followers}\n`);
+              process.stdout.write(`url: ${c.url}\n`);
+              process.stdout.write(`credits charged: ${envelope.usage.credits_charged}\n`);
+            }
+            return;
+          }
+
+          case "tweets": {
+            const identifier = xRest[0];
+            if (!identifier) throw new UsageError("Usage: veezee x tweets <identifier> [--mode posts|posts_and_replies|highlights] [--no-retweets]");
+            const envelope = await client.x.getTweets({
+              identifier,
+              mode: typeof flags.mode === "string" ? (flags.mode as XTimelineMode) : undefined,
+              include_retweets: flags["no-retweets"] ? false : undefined,
+              cursor: typeof flags.cursor === "string" ? flags.cursor : undefined,
+            });
+            if (asJson) {
+              printJson(envelope);
+            } else {
+              const c = envelope.common;
+              for (const t of c.results) {
+                const preview = (t.text ?? "").replace(/\s+/g, " ").slice(0, 100);
+                process.stdout.write(`[${t.created_at ?? "?"}] ${preview}${preview.length === 100 ? "…" : ""}\n`);
+              }
+              process.stdout.write(`\n${c.returned_count} tweets. credits charged: ${envelope.usage.credits_charged}\n`);
+            }
+            return;
+          }
+
+          case "tweet": {
+            const tweetId = xRest[0];
+            if (!tweetId) throw new UsageError("Usage: veezee x tweet <tweet_id>");
+            const envelope = await client.x.getTweet({ tweet_id: tweetId });
+            if (asJson) {
+              printJson(envelope);
+            } else {
+              const c = envelope.common;
+              process.stdout.write(`@${c.author?.screen_name ?? "?"}: ${c.text ?? ""}\n`);
+              process.stdout.write(`likes: ${c.likes ?? 0}  retweets: ${c.retweets ?? 0}  replies: ${c.replies ?? 0}  views: ${c.views ?? 0}\n`);
+              process.stdout.write(`url: ${c.url ?? "-"}\n`);
+              process.stdout.write(`credits charged: ${envelope.usage.credits_charged}\n`);
+            }
+            return;
+          }
+
+          case "resolve-url": {
+            const url = xRest[0];
+            if (!url) throw new UsageError("Usage: veezee x resolve-url <url>");
+            const envelope = await client.x.resolveUrl({ url });
+            if (asJson) {
+              printJson(envelope);
+            } else {
+              const c = envelope.common;
+              process.stdout.write(`type: ${c.type}\nid: ${c.id ?? "-"}\nhandle: ${c.handle ?? "-"}\ncanonical_url: ${c.canonical_url ?? "-"}\n`);
+            }
+            return;
+          }
+
+          default:
+            throw new UsageError(`Usage: veezee x <search|profile|tweets|tweet|resolve-url> ...\n\n${HELP}`);
         }
       }
 

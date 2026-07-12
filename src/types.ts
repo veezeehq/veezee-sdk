@@ -1,17 +1,29 @@
 // Hand-written types mirroring public/openapi.json (Veezee API v2, the
-// multi-platform envelope: keyless-first auth, /v1/linkedin/* routes).
-// Field names, nullability, and envelope shape are copied 1:1 from the
-// frozen contract (component schemas). Keep in sync with the OpenAPI file;
-// do not import from the server repo (the SDK is standalone).
+// multi-platform envelope: keyless-first auth on LinkedIn, /v1/<platform>/*
+// routes for linkedin, reddit, and x). Field names, nullability, and
+// envelope shape are copied 1:1 from the frozen contract (component
+// schemas). Keep in sync with the OpenAPI file; do not import from the
+// server repo (the SDK is standalone).
 
 // --- tool / operation names ---
 
 export const TOOL_NAMES = [
-  "resolve_url",
-  "get_profile",
-  "search_people",
-  "get_company",
-  "get_posts",
+  "linkedin_resolve_url",
+  "linkedin_get_profile",
+  "linkedin_search_people",
+  "linkedin_get_company",
+  "linkedin_get_posts",
+  "reddit_search",
+  "reddit_get_subreddit",
+  "reddit_get_subreddit_posts",
+  "reddit_get_user",
+  "reddit_get_post",
+  "reddit_resolve_url",
+  "x_search",
+  "x_get_profile",
+  "x_get_tweets",
+  "x_get_tweet",
+  "x_resolve_url",
   "get_usage",
 ] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
@@ -136,6 +148,133 @@ export interface GetPostsArgs {
   max_credits?: number;
 }
 
+// --- reddit input args ---
+
+export type RedditSearchType = "posts" | "comments" | "subreddits" | "users";
+export type RedditSearchSort = "relevance" | "top" | "new" | "hot" | "comment_count";
+export type RedditRange = "past_hour" | "today" | "past_week" | "past_month" | "past_year" | "all_time";
+export type RedditSubredditSort = "best" | "hot" | "new" | "top" | "controversial" | "rising";
+export type RedditUserSection = "comments" | "posts" | "subreddits";
+export type RedditPostDetail = "concise" | "full";
+export type RedditThreadSort = "best" | "new" | "top" | "controversial" | "old" | "qa";
+
+export interface RedditSearchArgs {
+  /** Free-text keywords, e.g. 'self hosted photo backup'. Not a URL; use reddit.resolveUrl for URLs. */
+  query: string;
+  /** What to search. 'comments' finds mentions inside discussions; 'subreddits' finds communities. Default 'posts'. */
+  type?: RedditSearchType;
+  /** posts: any value; comments: relevance|top|new; invalid for subreddits and users. */
+  sort?: RedditSearchSort;
+  /** Time window. posts only. */
+  range?: RedditRange;
+  /** Cursor from a previous page. */
+  cursor?: string;
+  freshness?: Freshness;
+  max_credits?: number;
+}
+
+export interface RedditGetSubredditArgs {
+  /** Subreddit name without the r/ prefix, e.g. 'selfhosted'. Full URLs are accepted and cleaned. */
+  subreddit_name: string;
+  /** Also return rules and moderators for +2 credits. Default false. */
+  include_settings?: boolean;
+  freshness?: Freshness;
+  max_credits?: number;
+}
+
+export interface RedditGetSubredditPostsArgs {
+  /** Subreddit name without the r/ prefix, e.g. 'selfhosted'. */
+  subreddit_name: string;
+  /** Defaults to the subreddit's front-page order. */
+  sort?: RedditSubredditSort;
+  /** Time window for sort=top or controversial. */
+  range?: RedditRange;
+  /** Cursor from a previous page for older posts. */
+  cursor?: string;
+  freshness?: Freshness;
+  max_credits?: number;
+}
+
+export interface RedditGetUserArgs {
+  /** Reddit username without the u/ prefix, e.g. 'spez'. Full profile URLs are accepted and cleaned. */
+  username: string;
+  /** Extra activity sections, 2 credits each (max 2 per call). */
+  sections?: RedditUserSection[];
+  freshness?: Freshness;
+  max_credits?: number;
+}
+
+export interface RedditGetPostArgs {
+  /** 1 to 100 post ids with the t3_ prefix, e.g. ["t3_1tbups6"]. */
+  post_ids: string[];
+  /** 'full' adds the discussion tree; only valid with exactly one id, +4 credits. Default 'concise'. */
+  detail?: RedditPostDetail;
+  /** A t1_ comment id to fetch in context; only valid with exactly one post id. */
+  comment_id?: string;
+  /** Discussion-tree order; only with detail 'full'. */
+  sort?: RedditThreadSort;
+  /** comments_cursor from a previous detail='full' page. */
+  cursor?: string;
+  freshness?: Freshness;
+  max_credits?: number;
+}
+
+export interface RedditResolveUrlArgs {
+  /** A Reddit URL, e.g. https://www.reddit.com/r/selfhosted/comments/1tbups6/... or https://redd.it/1tbups6. */
+  url: string;
+}
+
+// --- x (formerly Twitter) input args ---
+
+export type XSearchType = "recent" | "popular" | "people";
+export type XIdentifierBy = "screen_name" | "id";
+export type XTimelineMode = "posts" | "posts_and_replies" | "highlights";
+
+export interface XSearchArgs {
+  /** Free-text keywords; X advanced operators work, e.g. 'claude code from:AnthropicAI since:2026-06-01'. */
+  query: string;
+  /** recent = chronological deep sweep; popular = top engagement; people = account search (single page). Default 'recent'. */
+  type?: XSearchType;
+  /** Cursor from a previous page. Not valid with type 'people'. */
+  cursor?: string;
+  freshness?: Freshness;
+  max_credits?: number;
+}
+
+export interface XGetProfileArgs {
+  /** Screen name without the @ (e.g. 'nasa'), profile URL, or numeric account id. */
+  identifier: string;
+  /** Force how identifier is interpreted; auto-detected when omitted. */
+  by?: XIdentifierBy;
+  freshness?: Freshness;
+  max_credits?: number;
+}
+
+export interface XGetTweetsArgs {
+  /** Screen name without the @, profile URL, or numeric account id. */
+  identifier: string;
+  /** Which timeline view to read. Default 'posts'. */
+  mode?: XTimelineMode;
+  /** Set false to drop retweets from the page. Default true. */
+  include_retweets?: boolean;
+  /** Cursor from a previous page for older tweets. */
+  cursor?: string;
+  freshness?: Freshness;
+  max_credits?: number;
+}
+
+export interface XGetTweetArgs {
+  /** Numeric tweet id, e.g. '2054497961162478079', or a full tweet URL. */
+  tweet_id: string;
+  freshness?: Freshness;
+  max_credits?: number;
+}
+
+export interface XResolveUrlArgs {
+  /** An X URL, e.g. https://x.com/nasa/status/2054497961162478079 or https://twitter.com/nasa. */
+  url: string;
+}
+
 export interface CheckoutArgs {
   pack: "flex" | "production";
 }
@@ -147,6 +286,8 @@ export interface FreshnessBlock {
   source_retrieved_at: string | null;
   served_at: string;
   cache_age_seconds: number | null;
+  /** True when these bytes came from cache rather than a fetch made for this call. */
+  served_from_cache: boolean;
   freshness_requested: Freshness;
   freshness_served: Freshness | "stale";
 }
@@ -169,7 +310,8 @@ export interface Location {
 
 interface EnvelopeBase<Entity extends string, Common, PlatformFields> {
   entity: Entity;
-  platform: "linkedin";
+  /** The platform that produced this payload; null on account-level responses (get_usage). */
+  platform: string | null;
   canonical_url: string | null;
   data_as_of: string | null;
   schema_version: "2";
@@ -269,7 +411,7 @@ export interface PersonSummary {
   url: string | null;
   urn: string;
   public_identifier: string | null;
-  /** True when the profile is private: it exists but get_profile cannot dereference it. Do not retry. */
+  /** True when the profile is private: it exists but linkedin_get_profile cannot dereference it. Do not retry. */
   is_anonymous: boolean;
 }
 
@@ -344,19 +486,292 @@ export interface PostsCommon {
 
 export type PostsEnvelope = EnvelopeBase<"posts", PostsCommon, Record<string, never>>;
 
-// --- resolve_url ---
+// --- url resolution (shared shape: linkedin_resolve_url, reddit_resolve_url, x_resolve_url) ---
 
 export interface UrlResolutionCommon {
   input_url: string;
-  type: "person" | "company" | "post";
-  /** Stable URN when resolvable. */
+  /** What the URL points at, in the platform's own vocabulary. */
+  type: "person" | "company" | "post" | "subreddit" | "user" | "comment" | "profile" | "tweet";
+  /** Stable platform id (URN, t3_/t1_ id, or numeric id) when resolvable. */
   id: string | null;
-  /** Slug (after /in/ or /company/) when present in the URL. */
+  /** Human-readable slug or handle when present in the URL. */
   handle: string | null;
   canonical_url: string | null;
 }
 
 export type UrlResolutionEnvelope = EnvelopeBase<"url_resolution", UrlResolutionCommon, Record<string, never>>;
+
+// --- reddit shared fragments ---
+
+export interface SubredditRef {
+  /** Subreddit name without the r/ prefix, e.g. 'selfhosted'. */
+  name: string;
+  subscribers: number | null;
+}
+
+// Post summary: the list-item shape used by search results, subreddit feeds,
+// and batch lookups. The discussion tree lives on reddit_thread only.
+export interface RedditPost {
+  /** Post id with the t3_ prefix. Pass to reddit.getPost. */
+  id: string;
+  title: string | null;
+  /** Username without the u/ prefix. */
+  author: string | null;
+  subreddit: SubredditRef | null;
+  /** ISO 8601. */
+  created_at: string | null;
+  upvotes: number | null;
+  upvote_ratio: number | null;
+  comment_count: number | null;
+  /** Canonical reddit.com URL. */
+  permalink: string | null;
+  /** The linked page for link posts; null for self posts. */
+  external_url: string | null;
+  /** Start of the post body; the full body comes from reddit.getPost. */
+  preview_text: string | null;
+  flair: string | null;
+  media_type: string | null;
+}
+
+export interface RedditComment {
+  /** Comment id with the t1_ prefix. */
+  id: string;
+  author: string | null;
+  /** Comment text (markdown as written). */
+  content: string | null;
+  created_at: string | null;
+  upvotes: number | null;
+  permalink: string | null;
+  /** t1_ id of the parent comment, or t3_ id when top-level. */
+  parent_id: string | null;
+  /** 0 = top-level. Only set inside a discussion tree. */
+  depth: number | null;
+  /** The post this comment belongs to. Only set outside a discussion tree (search, user history). */
+  post: { id: string | null; title: string | null; subreddit: SubredditRef | null } | null;
+}
+
+export interface RedditUserSummary {
+  username: string;
+  created_at: string | null;
+  karma: number | null;
+  profile_url: string | null;
+}
+
+// --- subreddit (entity) ---
+
+export interface SubredditCommon {
+  name: string;
+  title: string | null;
+  description: string | null;
+  subscribers: number | null;
+  active_users: number | null;
+  created_at: string | null;
+  is_nsfw: boolean | null;
+  topics: string[];
+  /** Canonical reddit.com URL for the subreddit. */
+  url: string;
+  /** Only present when include_settings was requested. */
+  rules: Array<{ name: string | null; description: string | null }> | null;
+  /** Only present when include_settings was requested. */
+  moderators: string[] | null;
+}
+
+export type SubredditEnvelope = EnvelopeBase<"subreddit", SubredditCommon, Record<string, never>>;
+
+// --- reddit user (entity, sections pattern) ---
+
+export interface RedditUserCommon {
+  username: string;
+  created_at: string | null;
+  karma: number | null;
+  followers: number | null;
+  is_verified: boolean | null;
+  description: string | null;
+  account_type: string | null;
+  /** Canonical reddit.com URL for the user. */
+  url: string;
+  /** Only present when the 'comments' section was requested (most recent first). */
+  comments: RedditComment[] | null;
+  /** Only present when the 'posts' section was requested. */
+  posts: RedditPost[] | null;
+  /** Only present when the 'subreddits' section was requested: where this user is active. */
+  subreddits: SubredditRef[] | null;
+}
+
+export type RedditUserEnvelope = EnvelopeBase<"reddit_user", RedditUserCommon, Record<string, never>>;
+
+// --- reddit post lists (subreddit feed, batch lookup) ---
+
+export interface RedditPostsCommon {
+  results: RedditPost[];
+  /** Pass back to fetch the next page. Null when exhausted. */
+  cursor: string | null;
+  /** Ready-to-GET REST URL for the next page. */
+  next_url: string | null;
+  returned_count: number;
+}
+
+export type RedditPostsEnvelope = EnvelopeBase<"reddit_posts", RedditPostsCommon, Record<string, never>>;
+
+// --- reddit thread (reddit.getPost: batch info + optional discussion tree) ---
+
+export interface RedditThreadPost extends RedditPost {
+  /** Full post body (markdown). Null for link posts. */
+  content: string | null;
+}
+
+export interface RedditThreadCommon {
+  posts: RedditThreadPost[];
+  /** The discussion tree, flattened in tree order with depth set. Only present with detail: 'full' or comment_id. */
+  comments: RedditComment[] | null;
+  /** Pass back as cursor to continue the discussion tree. */
+  comments_cursor: string | null;
+  returned_count: number;
+}
+
+export type RedditThreadEnvelope = EnvelopeBase<"reddit_thread", RedditThreadCommon, Record<string, never>>;
+
+// --- reddit search (one tool, type switch) ---
+
+export interface RedditSearchSubredditHit {
+  name: string;
+  description: string | null;
+  subscribers: number | null;
+}
+
+export interface RedditSearchCommon {
+  /** Which result array is populated. */
+  type: RedditSearchType;
+  posts: RedditPost[] | null;
+  comments: RedditComment[] | null;
+  subreddits: RedditSearchSubredditHit[] | null;
+  users: RedditUserSummary[] | null;
+  /** Pass back to fetch the next page. Null when exhausted. */
+  cursor: string | null;
+  next_url: string | null;
+  returned_count: number;
+  /** Present when results were cut off; says how to narrow or continue. */
+  truncation_hint: string | null;
+}
+
+export type RedditSearchEnvelope = EnvelopeBase<"reddit_search", RedditSearchCommon, Record<string, never>>;
+
+// --- x shared fragments ---
+
+export interface XAuthor {
+  /** Handle without the @, e.g. 'nasa'. */
+  screen_name: string | null;
+  name: string | null;
+  /** Numeric account id as a string; stable across handle changes. */
+  id: string | null;
+  followers: number | null;
+  /** Blue-check state. */
+  is_verified: boolean | null;
+}
+
+export interface XTweet {
+  /** Numeric tweet id as a string. Pass to x.getTweet. */
+  id: string;
+  text: string | null;
+  author: XAuthor | null;
+  /** ISO 8601. */
+  created_at: string | null;
+  /** Canonical x.com URL. */
+  url: string | null;
+  views: number | null;
+  likes: number | null;
+  retweets: number | null;
+  replies: number | null;
+  quotes: number | null;
+  bookmarks: number | null;
+  lang: string | null;
+  is_reply: boolean | null;
+  is_retweet: boolean | null;
+  is_quote: boolean | null;
+  in_reply_to_screen_name: string | null;
+  /** Thread root tweet id; equal to id for thread starters. */
+  conversation_id: string | null;
+  possibly_sensitive: boolean | null;
+}
+
+// --- x profile (entity) ---
+
+export interface XProfileCommon {
+  screen_name: string;
+  name: string | null;
+  description: string | null;
+  location: string | null;
+  /** The link in the profile bio, not the x.com URL. */
+  website_url: string | null;
+  created_at: string | null;
+  followers: number | null;
+  following: number | null;
+  tweets_count: number | null;
+  media_count: number | null;
+  /** Blue-check state. */
+  is_verified: boolean | null;
+  /** e.g. 'Business' or 'Government' when applicable. */
+  verified_type: string | null;
+  /** True when tweets are visible to approved followers only. */
+  is_protected: boolean | null;
+  image_url: string | null;
+  banner_url: string | null;
+  /** Canonical x.com profile URL. */
+  url: string;
+}
+
+export interface XProfilePlatformFields {
+  /** Numeric account id as a string; stable across handle changes. Use for repeat lookups. */
+  id: string;
+  pinned_tweet_ids: string[] | null;
+  is_business_account: boolean | null;
+}
+
+export type XProfileEnvelope = EnvelopeBase<"x_profile", XProfileCommon, XProfilePlatformFields>;
+
+// --- x tweet lists (feeds, search) ---
+
+export interface XTweetsCommon {
+  results: XTweet[];
+  /** Pass back to fetch the next page. Null when exhausted. */
+  cursor: string | null;
+  /** Ready-to-GET REST URL for the next page. */
+  next_url: string | null;
+  returned_count: number;
+}
+
+export type XTweetsEnvelope = EnvelopeBase<"x_tweets", XTweetsCommon, Record<string, never>>;
+
+// --- single tweet (entity) ---
+
+export interface XTweetDetail extends XTweet {
+  /** The tweet this one quotes, when is_quote. */
+  quoted_tweet: XTweet | null;
+}
+
+export type XTweetEnvelope = EnvelopeBase<"x_tweet", XTweetDetail, Record<string, never>>;
+
+// --- x search (one tool, type switch) ---
+
+export interface XPersonHit extends XAuthor {
+  description: string | null;
+  location: string | null;
+}
+
+export interface XSearchCommon {
+  /** Which result array is populated. */
+  type: XSearchType;
+  tweets: XTweet[] | null;
+  people: XPersonHit[] | null;
+  /** Pass back to fetch the next page. Null when exhausted or for type 'people' (single page). */
+  cursor: string | null;
+  next_url: string | null;
+  returned_count: number;
+  /** Present when results were cut off; says how to narrow or continue. */
+  truncation_hint: string | null;
+}
+
+export type XSearchEnvelope = EnvelopeBase<"x_search", XSearchCommon, Record<string, never>>;
 
 // --- usage ---
 
