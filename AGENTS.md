@@ -13,7 +13,7 @@ Node 20+. Zero runtime dependencies.
 ## Auth
 
 - No key needed to start: `new VeezeeClient()` with no arguments calls keyless under a small free per-IP daily budget (recent data only, no realtime).
-- There is no provisioning step. When the free budget runs out, calls throw a payment-fixable `VeezeeError` carrying `upgrade_url`: buy a key at https://veezee.io/upgrade (shown exactly once at checkout), then pass `new VeezeeClient({ apiKey })` (or read it from `VEEZEE_API_KEY`).
+- When the free budget runs out, calls throw a payment-fixable `VeezeeError` carrying `upgrade_url`: buy a key at https://veezee.io/upgrade (shown exactly once at checkout), then pass `new VeezeeClient({ apiKey })` (or read it from `VEEZEE_API_KEY`).
 - `getUsage()` is the one call that always needs a key; a keyless caller has no account to report on.
 
 ## Idempotency

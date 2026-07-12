@@ -1,5 +1,5 @@
 // Hand-written types mirroring public/openapi.json (Veezee API v2, the
-// multi-platform reframe: keyless-first auth, /v1/linkedin/* routes).
+// multi-platform envelope: keyless-first auth, /v1/linkedin/* routes).
 // Field names, nullability, and envelope shape are copied 1:1 from the
 // frozen contract (component schemas). Keep in sync with the OpenAPI file;
 // do not import from the server repo (the SDK is standalone).
