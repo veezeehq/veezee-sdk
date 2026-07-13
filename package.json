@@ -1,6 +1,6 @@
 {
   "name": "@veezee/sdk",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Typed REST client and CLI for the Veezee API: LinkedIn, Reddit, and X data for AI agents, metered in credits with per-call receipts.",
   "type": "module",
   "license": "MIT",
@@ -11,12 +11,18 @@
   "keywords": [
     "veezee",
     "linkedin",
+    "reddit",
+    "twitter",
     "api",
     "sdk",
     "cli",
     "agent",
     "mcp",
     "linkedin-api",
+    "reddit-api",
+    "twitter-api",
+    "social-listening",
+    "brand-monitoring",
     "people-search",
     "profile-enrichment",
     "company-enrichment",
@@ -26,7 +32,8 @@
     "model-context-protocol"
   ],
   "bin": {
-    "veezee": "./dist/cli.js"
+    "veezee": "./dist/cli.js",
+    "vz": "./dist/cli.js"
   },
   "exports": {
     ".": {

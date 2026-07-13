@@ -1,6 +1,6 @@
 # @veezee/sdk
 
-Typed REST client and CLI for the [Veezee API](https://veezee.io): LinkedIn, Reddit, and X (formerly Twitter) data for AI agents, metered in credits with per-call receipts. Zero runtime dependencies, built on Node 20's global `fetch`. Current version: 0.3.0.
+Typed REST client and CLI for the [Veezee API](https://veezee.io): LinkedIn, Reddit, and X (formerly Twitter) data for AI agents, metered in credits with per-call receipts. Zero runtime dependencies, built on Node 20's global `fetch`. Current version: 0.3.1.
 
 ## Install
 
@@ -99,7 +99,7 @@ Errors a payment can fix also carry `upgrade_url` (give it to your human), `cred
 
 ## CLI
 
-The package ships a `veezee` bin (noun-verb, mirrors the methods above):
+The package ships a `veezee` bin, with `vz` as a short alias for the same binary (noun-verb, mirrors the methods above):
 
 ```
 veezee linkedin profile get <identifier> [--sections a,b] [--realtime]
@@ -117,19 +117,19 @@ veezee resolve-url <url>
 veezee usage
 ```
 
-For example, `veezee reddit search "notion alternative" --type comments` or `veezee x profile nasa`. Every platform namespace also has its own `resolve-url`: `veezee reddit resolve-url <url>`, `veezee x resolve-url <url>`.
+For example, `vz reddit search "notion alternative" --type comments` or `vz x profile nasa`. Every platform namespace also has its own `resolve-url`: `vz reddit resolve-url <url>`, `vz x resolve-url <url>`.
 
-Add `--json` on any command for machine-readable output (the raw envelope). Auth via `--key <apiKey>` or the `VEEZEE_API_KEY` env var — omit both for keyless calls. `--base-url` overrides the API host. Exit codes: `0` success, `1` failure, `2` usage error, `4` auth required. Run `veezee --help` (or no args) for examples.
+Add `--json` on any command for machine-readable output (the raw envelope). Auth via `--key <apiKey>` or the `VEEZEE_API_KEY` env var; omit both for keyless calls. `--base-url` overrides the API host. Exit codes: `0` success, `1` failure, `2` usage error, `4` auth required. Run `vz --help` (or no args) for examples.
 
 ## Agent skills
 
-The package ships an installable agent skill at `skills/prospect-enrich/SKILL.md` (batch prospect enrichment with budget rules). After `npm install @veezee/sdk`, add it to your agent with the [skills CLI](https://skills.sh) local-path syntax:
+The package ships six installable SKILL.md packs under `skills/`: prospect-enrich, candidate-sourcing, company-enrichment, account-research, post-voice-research, and reddit-monitoring. After `npm install @veezee/sdk`, add them to your agent with the [skills CLI](https://skills.sh) local-path syntax:
 
 ```
 npx skills add ./node_modules/@veezee/sdk/skills
 ```
 
-The same pack (plus future ones) also installs straight from GitHub: `npx skills add veezeehq/veezee-skills`.
+The same packs also install straight from GitHub ([veezeehq/veezee-skills](https://github.com/veezeehq/veezee-skills)): `npx skills add veezeehq/veezee-skills`. Pack index and docs: [veezee.io/docs/skills](https://veezee.io/docs/skills).
 
 ## Development
 
@@ -144,4 +144,4 @@ CI should run exactly this sequence (`npm ci && npm run build && npm test`) on N
 
 ## Docs
 
-Full API reference: https://veezee.io/docs
+Full API reference: https://veezee.io/docs. SDK page: https://veezee.io/docs/sdk. CLI page: https://veezee.io/docs/cli. Hosted MCP servers (same tools, no install): https://veezee.io/docs/clients, listed in the [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.veezee) as `io.veezee/linkedin`, `io.veezee/reddit`, and `io.veezee/x-twitter`.

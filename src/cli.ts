@@ -27,12 +27,13 @@ function bold(s: string): string {
 
 const HELP = `${bold("veezee")} - CLI for the Veezee API (LinkedIn, Reddit, and X data for AI agents)
 
-No API key needed for LinkedIn: LinkedIn commands below work with no key under a
-small free per-IP daily budget. Reddit and X commands require a key. Buy one at
-https://veezee.io/upgrade.
+No API key needed to start: every command works keyless under a small free
+per-IP daily budget, on all three platforms. Buy a key at
+https://veezee.io/upgrade when you hit the cap.
 
 USAGE
   veezee <command> [subcommand] [args] [flags]
+  vz <command> ...                   vz is the same CLI, three keystrokes shorter
 
 COMMANDS
   linkedin profile get <identifier>  fetch a person's LinkedIn profile
@@ -72,23 +73,23 @@ COMMAND FLAGS
   x tweets --mode posts|posts_and_replies|highlights --no-retweets --cursor <c>
 
 EXAMPLES
-  veezee resolve-url https://www.linkedin.com/in/williamhgates
-  veezee linkedin profile get williamhgates --sections experience,education
-  veezee linkedin search --keywords "CTO" --company anthropic --limit 20
-  veezee linkedin company get microsoft --json
-  veezee linkedin posts get microsoft
-  veezee reddit search "notion alternative" --type comments
-  veezee reddit subreddit selfhosted --include-settings
-  veezee reddit subreddit-posts selfhosted --sort new
-  veezee reddit user spez --sections comments,subreddits
-  veezee reddit post t3_1tbups6,t3_1tbuneg
-  veezee reddit resolve-url https://redd.it/1tbups6
-  veezee x search "veezee api"
-  veezee x profile nasa
-  veezee x tweets nasa --mode posts_and_replies --no-retweets
-  veezee x tweet 2054497961162478079
-  veezee x resolve-url https://x.com/nasa/status/2054497961162478079
-  veezee usage --key vz_live_... --json
+  vz resolve-url https://www.linkedin.com/in/williamhgates
+  vz linkedin profile get williamhgates --sections experience,education
+  vz linkedin search --keywords "CTO" --company anthropic --limit 20
+  vz linkedin company get microsoft --json
+  vz linkedin posts get microsoft
+  vz reddit search "notion alternative" --type comments
+  vz reddit subreddit selfhosted --include-settings
+  vz reddit subreddit-posts selfhosted --sort new
+  vz reddit user spez --sections comments,subreddits
+  vz reddit post t3_1tbups6,t3_1tbuneg
+  vz reddit resolve-url https://redd.it/1tbups6
+  vz x search "veezee api"
+  vz x profile nasa
+  vz x tweets nasa --mode posts_and_replies --no-retweets
+  vz x tweet 2054497961162478079
+  vz x resolve-url https://x.com/nasa/status/2054497961162478079
+  vz usage --key vz_live_... --json
 
 EXIT CODES
   0  success
