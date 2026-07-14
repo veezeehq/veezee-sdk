@@ -7,14 +7,14 @@ description: Enrich a list of companies (names, domains, or LinkedIn URLs) with 
 
 Turn identifiers you already have (LinkedIn company URLs, slugs, or website domains) into firmographic data: industry, employee count, headquarters, founding year, and description. LinkedIn only; this skill covers no other platform.
 
-## Setup (none required)
+## Setup
 
-No key, no signup: every call works with no `Authorization` header under a small free per-IP daily budget (20 credits a day, cached data only). Two equivalent surfaces; pick whichever your environment has:
+Every call needs a key. If a call fails with `KEY_REQUIRED` (401), get one right away: run `vz init` in a shell. It POSTs to `https://api.veezee.io/v1/keys/mint` (no auth, no body, no signup) and writes the key to `~/.veezee/config`, never to the chat transcript, so you never need to paste a key. Retry the call once it is set. The key itself carries no balance: the free tier is a per-IP, per-day allowance (20 credits/day, recent data, first page only). Two equivalent surfaces; pick whichever your environment has:
 
 - MCP: add the server `https://mcp.veezee.io/linkedin` (streamable-http; `https://mcp.veezee.io/all` exposes every tool). Call the tools directly; there is no auth step.
-- SDK (this package): `import { VeezeeClient } from "@veezee/sdk"`; `const client = new VeezeeClient();` works as-is. Platform methods live on the namespace (`client.linkedin.getProfile/searchPeople/getCompany/getPosts`); `client.resolveUrl` and `client.getUsage` are top-level. The client sends retries and Idempotency-Keys for you. The `veezee` CLI (from `npm install -g @veezee/sdk`) exposes the same operations.
+- SDK (this package): `import { VeezeeClient } from "@veezee/sdk"`; `const client = new VeezeeClient();` then `await client.provision()` (reuses a key from `vz init` or mints one). Platform methods live on the namespace (`client.linkedin.getProfile/searchPeople/getCompany/getPosts`); `client.resolveUrl` and `client.getUsage` are top-level. The client sends retries and Idempotency-Keys for you. The `veezee` CLI (from `npm install -g @veezee/sdk`) exposes the same operations.
 
-The free per-IP daily budget covers only a handful of companies, so a real batch needs a key. When a call fails with `TRIAL_CAP_EXCEEDED` it carries `upgrade_url` (https://veezee.io/upgrade) and a machine-readable `offer`; hand that link to your human, and the purchase page shows a `vz_live_` API key exactly once. Pass it as `{ apiKey }` (SDK) or `VEEZEE_API_KEY` (CLI) and continue.
+The free tier covers only a handful of companies, so a real batch needs paid credits. When a call fails with `TRIAL_CAP_EXCEEDED` it carries `upgrade_url` (https://veezee.io/upgrade) and a machine-readable `offer`; hand that link to your human. Paying credits the same key: nothing to reconfigure.
 
 ## The loop, per company
 
@@ -24,13 +24,13 @@ The free per-IP daily budget covers only a handful of companies, so a real batch
    - Dirty or ambiguous LinkedIn URL (trackers, redirects, shortened): `resolve_url` first, then use the returned handle.
    - Only an approximate company name, no URL or domain: `get_company` does not search by name, so ask the user for the company's website domain (the most reliable identifier) or LinkedIn URL. `search_people` with a `current_company` filter resolves company names, but it needs `keywords` too and returns people, not the company record.
 2. `get_company` with the identifier. A domain identifier quotes base price plus a resolution surcharge (set `max_credits` accordingly); once a domain has been resolved before, that surcharge is refunded at settlement, so known domains settle at the base price. A domain that cannot be verified to a company returns `INVALID_INPUT` with the closest matches instead of a guessed company.
-3. Record name, description, industry, employee count, headquarters, website, founding year, and specialities. Every response carries `usage` with the exact credits charged; keyless responses also carry `keyless_hint` saying what budget the call drew from.
+3. Record name, description, industry, employee count, headquarters, website, founding year, and specialities. Every response carries `usage` with the exact credits charged; free trial-key responses also carry `free_tier_hint` saying what budget the call drew from.
 
 ## Rules that save credits and errors
 
-- With a key, check the budget BEFORE a batch: `get_usage` is free and exempt from the rate limit. Do not discover an empty balance mid-run. (Keyless calls cannot use `get_usage`; each keyless response reports its own cost in the `usage` block instead.)
+- Check the budget BEFORE a batch: `get_usage` is free, exempt from the rate limit, and works on every key, trial included. Do not discover an empty balance mid-run.
 - Set `max_credits` on calls when running a large batch; a call whose quote exceeds it is rejected with nothing charged.
-- Default freshness is cached (usually a few hours old) and free. `freshness: "realtime"` costs extra and needs an API key (keyless calls are cached-only and return UNAUTHORIZED for realtime); use it only when the user needs today's data.
+- Default freshness is cached (usually a few hours old) and free. `freshness: "realtime"` costs extra and needs credits on your key: trial keys are cached-only and reject realtime; paying upgrades the same key. Use it only when the user needs today's data.
 - Do not pass a numeric company id or URN to `get_company`; those are `search_people` filter inputs, not fetch identifiers. Use the slug, URL, or domain.
 - For a company's recent posts, use `get_posts` with the same identifier (URL, slug, or website domain all work there too).
 - On TRIAL_CAP_EXCEEDED, INSUFFICIENT_CREDITS, or BUDGET_EXHAUSTED, stop the batch and give the error's `upgrade_url` to your human; with a key, purchases credit the account directly and you continue afterward with the same key.

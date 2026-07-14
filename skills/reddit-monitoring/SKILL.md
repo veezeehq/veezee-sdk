@@ -7,14 +7,14 @@ description: Continuously monitor Reddit for new posts and comments mentioning a
 
 Poll Reddit on a schedule and report only what is new since the last poll: mentions of a keyword anywhere in a discussion, plus new posts in specific subreddits you are watching. Primarily Reddit; pair this with an X (formerly Twitter) sweep for cross-platform coverage (see the escalation note below).
 
-## Setup (none required)
+## Setup
 
-No key, no signup: every call works with no `Authorization` header under a small free per-IP daily budget (20 credits a day, cached data only). A monitoring loop makes many calls a day, so that budget exhausts almost immediately; treat keyless as a way to test the pattern once, not to run the loop. Two equivalent surfaces; pick whichever your environment has:
+Every call needs a key. If a call fails with `KEY_REQUIRED` (401), get one right away: run `vz init` in a shell. It POSTs to `https://api.veezee.io/v1/keys/mint` (no auth, no body, no signup) and writes the key to `~/.veezee/config`, never to the chat transcript, so you never need to paste a key. Retry the call once it is set. The key itself carries no balance: the free tier is a per-IP, per-day allowance (20 credits/day, recent data, first page only). A monitoring loop makes many calls a day, so that free tier exhausts almost immediately; treat it as a way to test the pattern once, not to run the loop. Two equivalent surfaces; pick whichever your environment has:
 
 - MCP: add the server `https://mcp.veezee.io/reddit` (streamable-http; `https://mcp.veezee.io/all` exposes every platform's tools, useful if you are also escalating to X). Call the tools directly; there is no auth step.
-- SDK: `import { VeezeeClient } from "@veezee/sdk"`; `const client = new VeezeeClient();` works as-is. Reddit methods live on `client.reddit.search/getSubreddit/getSubredditPosts/getUser/getPost/resolveUrl`. The `veezee` CLI (from `npm install -g @veezee/sdk`) exposes the same operations, e.g. `veezee reddit search "<query>" --type comments`.
+- SDK: `import { VeezeeClient } from "@veezee/sdk"`; `const client = new VeezeeClient();` then `await client.provision()` (reuses a key from `vz init` or mints one). Reddit methods live on `client.reddit.search/getSubreddit/getSubredditPosts/getUser/getPost/resolveUrl`. The `veezee` CLI (from `npm install -g @veezee/sdk`) exposes the same operations, e.g. `veezee reddit search "<query>" --type comments`.
 
-For a real loop, get a key: when a keyless call fails with `TRIAL_CAP_EXCEEDED` it carries `upgrade_url` (https://veezee.io/upgrade) and a machine-readable `offer`; hand that link to your human, and the purchase page shows a `vz_live_` API key exactly once. Pass it as `{ apiKey }` (SDK), `VEEZEE_API_KEY` (CLI), or an `Authorization: Bearer` header (REST/MCP) and continue.
+For a real loop, add credits: when a call fails with `TRIAL_CAP_EXCEEDED` it carries `upgrade_url` (https://veezee.io/upgrade) and a machine-readable `offer`; hand that link to your human. Paying credits the same key, so the loop resumes with no code change.
 
 ## The polling pattern
 
@@ -33,7 +33,7 @@ Then, for each poll:
 ## Poll cadence and the cache window
 
 - Default freshness (`recent`) serves cached results, and Reddit search results refresh on roughly a 20-minute cycle. Polling more often than every 20 minutes on the same query mostly re-reads the same cached page: no new data, same credits spent.
-- If you need faster-than-cache updates (a live incident, a launch window), set `freshness: "realtime"` for +2 credits per call. This needs an API key; keyless calls are cached-only and reject realtime.
+- If you need faster-than-cache updates (a live incident, a launch window), set `freshness: "realtime"` for +2 credits per call. This needs credits on your key: trial keys are cached-only and reject realtime; paying upgrades the same key.
 - Otherwise, poll every 20 minutes. Faster wastes credits on repeat data; much slower risks missing high-volume threads that scroll past the result cap between polls.
 
 ## Escalate to X for volume
@@ -42,7 +42,7 @@ Reddit's per-query result cap (a few hundred) and 20-minute cache window mean a 
 
 ## Rules that save credits and errors
 
-- With a key, check the budget before starting a loop: `get_usage` is free and exempt from the rate limit. Keyless calls cannot use `get_usage` (each keyless response reports its own cost in `usage` instead), and the 20-credit/day keyless budget will not sustain a real loop.
+- Check the budget before starting a loop: `get_usage` is free, exempt from the rate limit, and works on every key, trial included. The 20-credit/day free tier will not sustain a real loop.
 - Set `max_credits` on every call in the loop so one poll's quote can never silently overspend during an unattended run.
 - `reddit_get_post`'s `detail: "full"` and `comment_id` options (+4 credits) only work with exactly one post id at a time; use the default `concise` for the batch fetch and reserve `full` for the one thread worth reading end to end.
 - On TRIAL_CAP_EXCEEDED, INSUFFICIENT_CREDITS, or BUDGET_EXHAUSTED, stop the loop and hand the error's `upgrade_url` to your human; with a key, purchases credit the account directly and the loop can resume with the same key.

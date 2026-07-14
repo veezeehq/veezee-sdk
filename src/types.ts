@@ -1,5 +1,5 @@
 // Hand-written types mirroring public/openapi.json (Veezee API v2, the
-// multi-platform envelope: keyless-first auth on LinkedIn, /v1/<platform>/*
+// multi-platform envelope: key-first auth, /v1/<platform>/*
 // routes for linkedin, reddit, and x). Field names, nullability, and
 // envelope shape are copied 1:1 from the frozen contract (component
 // schemas). Keep in sync with the OpenAPI file; do not import from the
@@ -34,6 +34,7 @@ export const ERROR_CODES = [
   "INVALID_INPUT",
   "NOT_FOUND",
   "UNAUTHORIZED",
+  "KEY_REQUIRED",
   "NOT_ENTITLED",
   "INSUFFICIENT_CREDITS",
   "QUOTE_EXCEEDS_MAX_CREDITS",
@@ -60,6 +61,9 @@ export interface VeezeeErrorShape {
   retry_after_seconds?: number;
   valid_values?: string[];
   claim_url?: string;
+  /** Present on code KEY_REQUIRED: no key was resolvable for this call. POST here (no auth, no
+   * body) to mint a free trial key, or run `vz init`. */
+  mint_url?: string;
   /** Present when a payment can fix this error; give this link to your human. */
   upgrade_url?: string;
   /** Credits the failed call needs; set when a reserve fails on balance. */
@@ -124,7 +128,7 @@ export interface SearchPeopleArgs {
   current_company?: string;
   /** Same accepted forms as current_company. */
   past_company?: string;
-  /** How many results to return. 1-30 (keyless and trial keys max 10). Default 10. */
+  /** How many results to return. 1-30 (trial keys max 10). Default 10. */
   limit?: number;
   /** Cursor from a previous page. */
   cursor?: string;
@@ -297,8 +301,8 @@ export interface UsageBlock {
   credits_quoted: number;
   credits_charged: number;
   balance_remaining: number | null;
-  /** Present on keyless calls: what budget the call drew from and how to get a key with its own balance. */
-  keyless_hint?: string;
+  /** Present on free-tier trial-key calls: what budget the call drew from and that paying upgrades this same key. */
+  free_tier_hint?: string;
 }
 
 export interface Location {
@@ -807,4 +811,49 @@ export type UsageEnvelope = EnvelopeBase<"usage", UsageCommon, Record<string, ne
 
 export interface CheckoutResult {
   checkout_url: string;
+}
+
+// --- key minting (self-provisioning: POST /v1/keys/mint, no auth, no body) ---
+
+export interface MintKeyFreeTier {
+  credits_per_ip_day: number;
+  freshness: Freshness;
+  /** True when list/search endpoints return only their first page on this key. */
+  first_page_only: boolean;
+}
+
+export interface MintKeySetup {
+  /** Shell line to export the key as VEEZEE_API_KEY. */
+  env: string;
+  rest: string;
+  mcp: { url: string; headers: Record<string, string> };
+}
+
+/** POST /v1/keys/mint response body. Mints a free zero-allowance trial key with no auth and
+ * no body; see client.mintKey() and client.provision(). */
+export interface MintKeyResult {
+  key: string;
+  /** Masked display form, e.g. "vz_trial_...ab12". Safe to print or log; the raw key is not. */
+  key_hint: string;
+  account_id: string;
+  plan: "trial";
+  free_tier: MintKeyFreeTier;
+  upgrade_url: string;
+  setup: MintKeySetup;
+  note: string;
+  docs: string;
+}
+
+/** Result of client.provision(): ensures the client has a usable key without ever exposing the
+ * raw key to the caller beyond what request() needs internally for the Authorization header. */
+export interface ProvisionResult {
+  key_hint: string;
+  account_id?: string;
+  upgrade_url?: string;
+  /** True only when this call minted a fresh key; false when an existing key was reused. */
+  created: boolean;
+  source: "explicit" | "env" | "config" | "minted";
+  /** Set when ~/.veezee/config could not be written (non-Node runtime, or a write error): the
+   * minted key lives only in this client instance's memory and is lost when it is discarded. */
+  warning?: string;
 }

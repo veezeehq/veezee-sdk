@@ -1,6 +1,6 @@
 {
   "name": "@veezee/sdk",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Typed REST client and CLI for the Veezee API: LinkedIn, Reddit, and X data for AI agents, metered in credits with per-call receipts.",
   "type": "module",
   "license": "MIT",
@@ -50,7 +50,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "tsc -p tsconfig.test.json && node --test dist-test/test/client.test.js",
+    "test": "tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js",
     "prepack": "npm run build"
   },
   "devDependencies": {

@@ -1,5 +1,6 @@
 // Typed fetch wrapper over the Veezee REST API (public/openapi.json).
 // Node 20 baseline: uses global fetch, crypto.randomUUID, AbortController.
+import { maskKey, resolveApiKey, writeConfig } from "./config.js";
 import type {
   CheckoutArgs,
   CheckoutResult,
@@ -8,10 +9,12 @@ import type {
   GetCompanyArgs,
   GetPostsArgs,
   GetProfileArgs,
+  MintKeyResult,
   OfferV1,
   PeopleSearchEnvelope,
   PersonEnvelope,
   PostsEnvelope,
+  ProvisionResult,
   RedditGetPostArgs,
   RedditGetSubredditArgs,
   RedditGetSubredditPostsArgs,
@@ -41,7 +44,7 @@ import type {
 
 const DEFAULT_BASE_URL = "https://api.veezee.io";
 // Keep in sync with package.json "version"; the test suite asserts they match.
-export const SDK_VERSION = "0.3.1";
+export const SDK_VERSION = "0.4.0";
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_ATTEMPTS = 3;
 const RETRIABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
@@ -55,6 +58,7 @@ export class VeezeeError extends Error implements VeezeeErrorShape {
   retry_after_seconds?: number;
   valid_values?: string[];
   claim_url?: string;
+  mint_url?: string;
   upgrade_url?: string;
   credits_required?: number;
   offer?: OfferV1;
@@ -69,6 +73,7 @@ export class VeezeeError extends Error implements VeezeeErrorShape {
     this.retry_after_seconds = shape.retry_after_seconds;
     this.valid_values = shape.valid_values;
     this.claim_url = shape.claim_url;
+    this.mint_url = shape.mint_url;
     this.upgrade_url = shape.upgrade_url;
     this.credits_required = shape.credits_required;
     this.offer = shape.offer;
@@ -84,6 +89,7 @@ export class VeezeeError extends Error implements VeezeeErrorShape {
       retry_after_seconds: this.retry_after_seconds,
       valid_values: this.valid_values,
       claim_url: this.claim_url,
+      mint_url: this.mint_url,
       upgrade_url: this.upgrade_url,
       credits_required: this.credits_required,
       offer: this.offer,
@@ -92,10 +98,9 @@ export class VeezeeError extends Error implements VeezeeErrorShape {
 }
 
 export interface VeezeeClientOptions {
-  /** Paid key (vz_live_) from a browser purchase, or an existing vz_trial_ key. Sent as
-   * 'Authorization: Bearer <key>'. Omit entirely to call keyless: the data routes work with
-   * no key under a small per-IP daily budget, so `new VeezeeClient()` is a complete starting
-   * point. Buy a key at https://veezee.io/upgrade when you outgrow the keyless budget. */
+  /** Paid key (vz_live_) from a browser purchase, or a vz_trial_ key. Sent as
+   * 'Authorization: Bearer <key>'. Every data call needs a key; if you don't have one yet, call
+   * `client.provision()` (or run `vz init`) to mint a free trial key and store it locally. */
   apiKey?: string;
   /** Default https://api.veezee.io. */
   baseUrl?: string;
@@ -137,6 +142,7 @@ async function parseErrorShape(res: Response): Promise<VeezeeErrorShape> {
         retry_after_seconds: body.retry_after_seconds,
         valid_values: body.valid_values,
         claim_url: body.claim_url,
+        mint_url: body.mint_url,
         upgrade_url: body.upgrade_url,
         credits_required: body.credits_required,
         offer: body.offer,
@@ -284,13 +290,13 @@ export class VeezeeClient {
     throw lastError;
   }
 
-  /** GET /v1/linkedin/resolve-url. Costs 2 credits. Works keyless (small per-IP daily budget). */
+  /** GET /v1/linkedin/resolve-url. Costs 2 credits. Free tier: 20 credits per IP per day on a trial key. */
   async resolveUrl(args: ResolveUrlArgs): Promise<UrlResolutionEnvelope> {
     return this.request("GET", "/v1/linkedin/resolve-url", { query: { url: args.url }, idempotent: true });
   }
 
   /** GET /v1/linkedin/profiles. Costs 4 credits base (+2 per section beyond 2, +2 for
-   * realtime). Works keyless (small per-IP daily budget). */
+   * realtime). Free tier: 20 credits per IP per day on a trial key. */
   private async getProfile(args: GetProfileArgs): Promise<PersonEnvelope> {
     return this.request("GET", "/v1/linkedin/profiles", {
       query: {
@@ -304,7 +310,7 @@ export class VeezeeClient {
   }
 
   /** GET /v1/linkedin/search. Costs 10 credits for the first 10 results, +1 per further 10.
-   * Works keyless (small per-IP daily budget; keyless and trial keys cap limit at 10). */
+   * Free tier: 20 credits per IP per day on a trial key; trial keys cap limit at 10. */
   private async searchPeople(args: SearchPeopleArgs = {}): Promise<PeopleSearchEnvelope> {
     return this.request("GET", "/v1/linkedin/search", {
       query: {
@@ -324,7 +330,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/linkedin/companies. Costs 4 credits. Works keyless (small per-IP daily budget). */
+  /** GET /v1/linkedin/companies. Costs 4 credits. Free tier: 20 credits per IP per day on a trial key. */
   private async getCompany(args: GetCompanyArgs): Promise<CompanyEnvelope> {
     return this.request("GET", "/v1/linkedin/companies", {
       query: { identifier: args.identifier, freshness: args.freshness, max_credits: args.max_credits },
@@ -332,7 +338,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/linkedin/posts. Costs 4 credits per page. Works keyless (small per-IP daily budget). */
+  /** GET /v1/linkedin/posts. Costs 4 credits per page. Free tier: 20 credits per IP per day on a trial key. */
   private async getPosts(args: GetPostsArgs): Promise<PostsEnvelope> {
     return this.request("GET", "/v1/linkedin/posts", {
       query: { identifier: args.identifier, cursor: args.cursor, freshness: args.freshness, max_credits: args.max_credits },
@@ -340,7 +346,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/reddit/search. Costs 6 credits per page. Works keyless (small per-IP daily budget). */
+  /** GET /v1/reddit/search. Costs 6 credits per page. Free tier: 20 credits per IP per day on a trial key. */
   private async redditSearch(args: RedditSearchArgs): Promise<RedditSearchEnvelope> {
     return this.request("GET", "/v1/reddit/search", {
       query: {
@@ -356,7 +362,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/reddit/subreddits. Costs 4 credits base (+2 with include_settings). Works keyless (small per-IP daily budget). */
+  /** GET /v1/reddit/subreddits. Costs 4 credits base (+2 with include_settings). Free tier: 20 credits per IP per day on a trial key. */
   private async getSubreddit(args: RedditGetSubredditArgs): Promise<SubredditEnvelope> {
     return this.request("GET", "/v1/reddit/subreddits", {
       query: {
@@ -369,7 +375,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/reddit/subreddit-posts. Costs 4 credits per page. Works keyless (small per-IP daily budget). */
+  /** GET /v1/reddit/subreddit-posts. Costs 4 credits per page. Free tier: 20 credits per IP per day on a trial key. */
   private async getSubredditPosts(args: RedditGetSubredditPostsArgs): Promise<RedditPostsEnvelope> {
     return this.request("GET", "/v1/reddit/subreddit-posts", {
       query: {
@@ -384,7 +390,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/reddit/users. Costs 4 credits base, +2 per extra section (max 2). Works keyless (small per-IP daily budget). */
+  /** GET /v1/reddit/users. Costs 4 credits base, +2 per extra section (max 2). Free tier: 20 credits per IP per day on a trial key. */
   private async getUser(args: RedditGetUserArgs): Promise<RedditUserEnvelope> {
     return this.request("GET", "/v1/reddit/users", {
       query: {
@@ -398,7 +404,7 @@ export class VeezeeClient {
   }
 
   /** GET /v1/reddit/posts. Costs 4 credits for up to 10 ids, +1 per further 10 ids;
-   * +4 credits for detail 'full' (one id only). Works keyless (small per-IP daily budget). */
+   * +4 credits for detail 'full' (one id only). Free tier: 20 credits per IP per day on a trial key. */
   private async getPost(args: RedditGetPostArgs): Promise<RedditThreadEnvelope> {
     return this.request("GET", "/v1/reddit/posts", {
       query: {
@@ -414,12 +420,12 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/reddit/resolve-url. Costs 2 credits. Works keyless (small per-IP daily budget). */
+  /** GET /v1/reddit/resolve-url. Costs 2 credits. Free tier: 20 credits per IP per day on a trial key. */
   private async redditResolveUrl(args: RedditResolveUrlArgs): Promise<UrlResolutionEnvelope> {
     return this.request("GET", "/v1/reddit/resolve-url", { query: { url: args.url }, idempotent: true });
   }
 
-  /** GET /v1/x/search. Costs 6 credits per page. Works keyless (small per-IP daily budget). */
+  /** GET /v1/x/search. Costs 6 credits per page. Free tier: 20 credits per IP per day on a trial key. */
   private async xSearch(args: XSearchArgs): Promise<XSearchEnvelope> {
     return this.request("GET", "/v1/x/search", {
       query: { query: args.query, type: args.type, cursor: args.cursor, freshness: args.freshness, max_credits: args.max_credits },
@@ -427,7 +433,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/x/profiles. Costs 4 credits. Works keyless (small per-IP daily budget). */
+  /** GET /v1/x/profiles. Costs 4 credits. Free tier: 20 credits per IP per day on a trial key. */
   private async getXProfile(args: XGetProfileArgs): Promise<XProfileEnvelope> {
     return this.request("GET", "/v1/x/profiles", {
       query: { identifier: args.identifier, by: args.by, freshness: args.freshness, max_credits: args.max_credits },
@@ -435,7 +441,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/x/tweets. Costs 4 credits per page. Works keyless (small per-IP daily budget). */
+  /** GET /v1/x/tweets. Costs 4 credits per page. Free tier: 20 credits per IP per day on a trial key. */
   private async getTweets(args: XGetTweetsArgs): Promise<XTweetsEnvelope> {
     return this.request("GET", "/v1/x/tweets", {
       query: {
@@ -450,7 +456,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/x/tweet. Costs 4 credits. Works keyless (small per-IP daily budget). */
+  /** GET /v1/x/tweet. Costs 4 credits. Free tier: 20 credits per IP per day on a trial key. */
   private async getTweet(args: XGetTweetArgs): Promise<XTweetEnvelope> {
     return this.request("GET", "/v1/x/tweet", {
       query: { tweet_id: args.tweet_id, freshness: args.freshness, max_credits: args.max_credits },
@@ -458,22 +464,64 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/x/resolve-url. Costs 2 credits. Works keyless (small per-IP daily budget). */
+  /** GET /v1/x/resolve-url. Costs 2 credits. Free tier: 20 credits per IP per day on a trial key. */
   private async xResolveUrl(args: XResolveUrlArgs): Promise<UrlResolutionEnvelope> {
     return this.request("GET", "/v1/x/resolve-url", { query: { url: args.url }, idempotent: true });
   }
 
-  /** GET /v1/usage. Free; exempt from the per-minute rate limit. Requires a key: keyless
-   * calls throw UNAUTHORIZED (each keyless response already reports its own cost). */
+  /** GET /v1/usage. Free; exempt from the per-minute rate limit; works on every key, trial
+   * included. Check the budget first. A call with no key throws KEY_REQUIRED (run `vz init`
+   * or call provision()). */
   async getUsage(): Promise<UsageEnvelope> {
     return this.request("GET", "/v1/usage", {});
   }
 
-  /** POST /v1/checkout. Creates a Stripe Checkout session for a credit pack. Works keyless:
-   * with no key, payment mints a fresh account and its key is revealed once at
-   * https://veezee.io/purchased; with a key, the purchase credits that account. */
+  /** POST /v1/checkout. Creates a Stripe Checkout session for a credit pack. Works without a
+   * key: with no key, payment mints a fresh account and its key is revealed once at
+   * https://veezee.io/purchased; with a key, the purchase credits that same key's account. */
   async checkout(args: CheckoutArgs): Promise<CheckoutResult> {
     return this.request("POST", "/v1/checkout", { body: { pack: args.pack } });
+  }
+
+  /** POST /v1/keys/mint. No auth, no body. Mints a free zero-allowance trial key: the free tier
+   * is a per-IP-per-day allowance, not a balance on the key. Does not persist the key or touch
+   * this.apiKey; callers decide what to do with the result. Prefer `provision()`, which does
+   * both and only mints when no key is already resolvable. */
+  async mintKey(): Promise<MintKeyResult> {
+    return this.request("POST", "/v1/keys/mint", { auth: false });
+  }
+
+  /** Ensures this client has a usable key: reuses one already resolvable (this.apiKey, then
+   * VEEZEE_API_KEY, then ~/.veezee/config), or mints a free trial key and persists it there.
+   * Sets this.apiKey either way. Never returns or logs the raw key, only key_hint. This is the
+   * library equivalent of `vz init`. */
+  async provision(): Promise<ProvisionResult> {
+    const existing = await resolveApiKey(this.apiKey);
+    if (existing) {
+      this.apiKey = existing.key;
+      return { key_hint: existing.key_hint ?? maskKey(existing.key), created: false, source: existing.source };
+    }
+
+    const minted = await this.mintKey();
+    this.apiKey = minted.key;
+    const persisted = await writeConfig({
+      key: minted.key,
+      key_hint: minted.key_hint,
+      account_id: minted.account_id,
+      upgrade_url: minted.upgrade_url,
+    });
+    const result: ProvisionResult = {
+      key_hint: minted.key_hint,
+      account_id: minted.account_id,
+      upgrade_url: minted.upgrade_url,
+      created: true,
+      source: "minted",
+    };
+    if (!persisted) {
+      result.warning =
+        "Could not write ~/.veezee/config in this runtime; the key is held in memory only for this client instance and is lost when it is discarded.";
+    }
+    return result;
   }
 }
 

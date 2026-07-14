@@ -4,8 +4,10 @@
 // tools (resolve-url, usage) are top-level. stdout = data, stderr = messages.
 // Exit codes: 0 success, 1 failure, 2 usage error, 4 auth required.
 import { SDK_VERSION, VeezeeClient, VeezeeError } from "./client.js";
+import { configFilePath, maskKey, resolveApiKey, writeConfig, type ResolvedKey } from "./config.js";
 import type {
   Freshness,
+  MintKeyResult,
   ProfileSection,
   RedditPostDetail,
   RedditRange,
@@ -27,15 +29,17 @@ function bold(s: string): string {
 
 const HELP = `${bold("veezee")} - CLI for the Veezee API (LinkedIn, Reddit, and X data for AI agents)
 
-No API key needed to start: every command works keyless under a small free
-per-IP daily budget, on all three platforms. Buy a key at
-https://veezee.io/upgrade when you hit the cap.
+Every call needs a key. Run 'vz init' once to mint a free trial key and store
+it in ~/.veezee/config; every command below then works with no extra flags.
+Free tier: 20 credits/IP/day, recent data, first page only. Buy credits any
+time at https://veezee.io/upgrade; that upgrade credits the same key.
 
 USAGE
   veezee <command> [subcommand] [args] [flags]
   vz <command> ...                   vz is the same CLI, three keystrokes shorter
 
 COMMANDS
+  init [--force]                     mint a free trial key and store it locally (idempotent)
   linkedin profile get <identifier>  fetch a person's LinkedIn profile
   linkedin search [flags]            search people on LinkedIn
   linkedin company get <identifier>  fetch a company's LinkedIn page
@@ -56,11 +60,12 @@ COMMANDS
 
 GLOBAL FLAGS
   --json                 print the raw response envelope as JSON to stdout
-  --key <apiKey>          API key (else read VEEZEE_API_KEY env var); omit for keyless calls
+  --key <apiKey>          API key; else VEEZEE_API_KEY env var; else ~/.veezee/config from 'vz init'
   --base-url <url>       override the API base URL (default https://api.veezee.io)
   -h, --help              show this help and exit 0
 
 COMMAND FLAGS
+  init --force            re-mint a key even if one is already configured, overwriting it
   linkedin profile get --sections about,experience,education,skills --realtime
   linkedin search --keywords <text> --title <text> --company <text> --limit <n>
   reddit search --type posts|comments|subreddits|users --sort <val> --range <val> --cursor <c>
@@ -73,6 +78,8 @@ COMMAND FLAGS
   x tweets --mode posts|posts_and_replies|highlights --no-retweets --cursor <c>
 
 EXAMPLES
+  vz init
+  vz init --json
   vz resolve-url https://www.linkedin.com/in/williamhgates
   vz linkedin profile get williamhgates --sections experience,education
   vz linkedin search --keywords "CTO" --company anthropic --limit 20
@@ -95,7 +102,7 @@ EXIT CODES
   0  success
   1  failure
   2  usage error (bad command/flags)
-  4  auth required (no key, or UNAUTHORIZED/NOT_ENTITLED from the API)
+  4  auth required (no key, or UNAUTHORIZED/NOT_ENTITLED/KEY_REQUIRED from the API)
 
 Docs: https://veezee.io/docs
 `;
@@ -147,8 +154,68 @@ function printJson(value: unknown): void {
 }
 
 function exitCodeFor(err: VeezeeError): number {
-  if (err.code === "UNAUTHORIZED" || err.code === "NOT_ENTITLED") return 4;
+  if (err.code === "UNAUTHORIZED" || err.code === "NOT_ENTITLED" || err.code === "KEY_REQUIRED") return 4;
   return 1;
+}
+
+/** `vz init`: mint (or reuse) a key and store it in ~/.veezee/config. Never prints the raw key. */
+async function runInit(client: VeezeeClient, existing: ResolvedKey | null, opts: { force: boolean; asJson: boolean }): Promise<void> {
+  const path = await configFilePath();
+
+  if (!opts.force && existing) {
+    const hint = existing.key_hint ?? maskKey(existing.key);
+    if (opts.asJson) {
+      printJson({ already_configured: true, source: existing.source, key_hint: hint, config_path: path });
+    } else {
+      process.stdout.write(`Already configured (source: ${existing.source}).\n`);
+      process.stdout.write(`Key: ${hint}\n`);
+      process.stdout.write(`Config: ${path}\n`);
+      process.stdout.write(`Add credits any time: https://veezee.io/upgrade -- adding credits upgrades this same key.\n`);
+      process.stdout.write(`Run 'vz init --force' to mint a new key instead.\n`);
+    }
+    return;
+  }
+
+  let minted: MintKeyResult;
+  try {
+    minted = await client.mintKey();
+  } catch (err) {
+    if (err instanceof VeezeeError) {
+      process.stderr.write(`Could not mint a key: ${err.message}\n`);
+      if (err.is_retriable) process.stderr.write(`This looks transient -- wait a moment and run 'vz init' again.\n`);
+      process.exit(1);
+    }
+    process.stderr.write(`Could not mint a key: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  }
+
+  const persisted = await writeConfig({
+    key: minted.key,
+    key_hint: minted.key_hint,
+    account_id: minted.account_id,
+    upgrade_url: minted.upgrade_url,
+  });
+  if (!persisted) {
+    process.stderr.write(`Minted a key but could not write ${path}. Fix permissions on its directory and run 'vz init' again.\n`);
+    process.exit(1);
+  }
+
+  if (opts.asJson) {
+    printJson({
+      created: true,
+      key_hint: minted.key_hint,
+      account_id: minted.account_id,
+      upgrade_url: minted.upgrade_url,
+      config_path: path,
+    });
+  } else {
+    const ft = minted.free_tier;
+    process.stdout.write(`Minted a free trial key.\n`);
+    process.stdout.write(`Key: ${minted.key_hint}\n`);
+    process.stdout.write(`Config: ${path}\n`);
+    process.stdout.write(`Free tier: ${ft.credits_per_ip_day} credits/IP/day, ${ft.freshness} data${ft.first_page_only ? ", first page only" : ""}.\n`);
+    process.stdout.write(`Add credits any time: ${minted.upgrade_url} -- adding credits upgrades this same key.\n`);
+  }
 }
 
 async function main(): Promise<void> {
@@ -166,13 +233,20 @@ async function main(): Promise<void> {
 
   const asJson = Boolean(flags.json);
   const baseUrl = typeof flags["base-url"] === "string" ? flags["base-url"] : undefined;
-  const apiKey = typeof flags.key === "string" ? flags.key : process.env.VEEZEE_API_KEY;
+  const explicitKey = typeof flags.key === "string" ? flags.key : undefined;
+  const resolvedKey = await resolveApiKey(explicitKey);
+  const apiKey = resolvedKey?.key;
 
   const [command, ...rest] = positionals;
   const client = new VeezeeClient({ apiKey, baseUrl, userAgent: `veezee-cli/${SDK_VERSION}` });
 
   try {
     switch (command) {
+      case "init": {
+        await runInit(client, resolvedKey, { force: Boolean(flags.force), asJson });
+        return;
+      }
+
       case "linkedin": {
         const [sub, ...linkedinRest] = rest;
         switch (sub) {
@@ -521,6 +595,9 @@ async function main(): Promise<void> {
     }
     if (err instanceof VeezeeError) {
       process.stderr.write(`${err.message}\n`);
+      if (err.code === "KEY_REQUIRED") {
+        process.stderr.write(`Run 'vz init' to mint a free trial key, then retry.\n`);
+      }
       process.exit(exitCodeFor(err));
     }
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);

@@ -1,6 +1,6 @@
 # @veezee/sdk
 
-Typed REST client and CLI for the [Veezee API](https://veezee.io): LinkedIn, Reddit, and X (formerly Twitter) data for AI agents, metered in credits with per-call receipts. Zero runtime dependencies, built on Node 20's global `fetch`. Current version: 0.3.1.
+Typed REST client and CLI for the [Veezee API](https://veezee.io): LinkedIn, Reddit, and X (formerly Twitter) data for AI agents, metered in credits with per-call receipts. Zero runtime dependencies, built on Node 20's global `fetch`. Current version: 0.4.0.
 
 ## Install
 
@@ -12,17 +12,26 @@ Node 20+ required.
 
 ## Quickstart
 
-No signup, no card, no key: every data call works with no `Authorization` header at all, under a small free per-IP daily budget.
+Start with one command:
+
+```
+npx @veezee/sdk init
+```
+
+`vz init` (same command, shorter once installed) POSTs to `/v1/keys/mint` with no signup and no card, and writes the returned key to `~/.veezee/config` (mode 0600). It never prints the raw key, only a masked hint: the key lives in a file and an env var, not in your terminal history or an agent's chat transcript. After that, every `vz` command and every SDK call in the same environment just works:
 
 ```ts
 import { VeezeeClient } from "@veezee/sdk";
 
 const client = new VeezeeClient();
+await client.provision(); // reuses the key from `vz init`, or mints one the first time
 const profile = await client.linkedin.getProfile({ identifier: "williamhgates" });
 console.log(profile.common.full_name, profile.common.headline);
 ```
 
-That is the whole starting point: `new VeezeeClient()` with no arguments. When you outgrow the keyless budget, calls throw a payment-fixable `VeezeeError` carrying `upgrade_url` (buy a key at [veezee.io/upgrade](https://veezee.io/upgrade), no login required). Pass the new key in and keep going:
+`provision()` is idempotent: it reuses `VEEZEE_API_KEY` or `~/.veezee/config` if either already has a key, and only mints a new one when neither does. The trial key itself carries no balance; the free tier is a per-IP, per-day allowance (20 credits/day, recent data, first page only) checked against the calling IP, not the key. Outgrow it and a call fails with `TRIAL_CAP_EXCEEDED` carrying `upgrade_url`: buy credits at [veezee.io/upgrade](https://veezee.io/upgrade) (no login required) and they land on the same key you already have. Nothing to reconfigure: same key, same config file, same code, now with a real balance.
+
+You can skip `vz init` and pass a key directly instead:
 
 ```ts
 const client = new VeezeeClient({ apiKey: process.env.VEEZEE_API_KEY });
@@ -30,7 +39,7 @@ const client = new VeezeeClient({ apiKey: process.env.VEEZEE_API_KEY });
 
 ## Auth
 
-Every call sends `Authorization: Bearer <apiKey>` when `apiKey` is set, and no `Authorization` header at all otherwise (keyless). `get_usage` is the one exception: it always needs a key, since a keyless caller has no account to report on.
+Every call sends `Authorization: Bearer <apiKey>`. A call with no resolvable key throws `VeezeeError` with `code: "KEY_REQUIRED"` and a `mint_url`: POST there (no auth, no body) to mint a key, or just run `vz init` or call `client.provision()`, then retry. `get_usage` always needs a key too.
 
 ## The API surface
 
@@ -69,10 +78,10 @@ await client.getUsage();
 // -> UsageEnvelope { common: { plan, platforms, balance_remaining, recent_receipts, upgrade_url, manage_url } }
 
 await client.checkout({ pack: "flex" | "production" });
-// -> { checkout_url } — works keyless too: paying mints a fresh account and its key
+// -> { checkout_url }. Needs no key: paying with none mints a fresh account and its key.
 ```
 
-Every response is an **envelope**: `{ entity, platform, canonical_url, data_as_of, schema_version, common, platform_fields, freshness, usage }`. `usage.credits_charged` and `usage.receipt_id` are on every call; `freshness` tells you how old the data is. Keyless responses also carry `usage.keyless_hint`, explaining what budget the call drew from.
+Every response is an **envelope**: `{ entity, platform, canonical_url, data_as_of, schema_version, common, platform_fields, freshness, usage }`. `usage.credits_charged` and `usage.receipt_id` are on every call; `freshness` tells you how old the data is. Free-tier trial-key calls also carry `usage.free_tier_hint`, explaining what budget the call drew from and that paying upgrades this same key.
 
 ## Error handling
 
@@ -97,11 +106,14 @@ The client retries `RATE_LIMITED`, `CONCURRENCY_LIMIT`, `UPSTREAM_UNAVAILABLE`, 
 
 Errors a payment can fix also carry `upgrade_url` (give it to your human), `credits_required` (on `INSUFFICIENT_CREDITS`: the credits the call needed), and `offer` (typed `OfferV1`): pack prices, `checkout_url` (the same link as `upgrade_url`), and `resume`, which says exactly how to retry after payment.
 
+A call made with no resolvable key throws `code: "KEY_REQUIRED"` carrying `mint_url`: run `vz init` or call `client.provision()`, then retry.
+
 ## CLI
 
 The package ships a `veezee` bin, with `vz` as a short alias for the same binary (noun-verb, mirrors the methods above):
 
 ```
+veezee init [--force]
 veezee linkedin profile get <identifier> [--sections a,b] [--realtime]
 veezee linkedin search [--keywords x] [--title x] [--company x] [--limit n]
 veezee linkedin company get <identifier>
@@ -117,9 +129,11 @@ veezee resolve-url <url>
 veezee usage
 ```
 
+Run `vz init` first (once): it mints a free trial key and writes it to `~/.veezee/config`, masked hint only ever printed to stdout, never the raw key. `vz init --json` prints the same result as JSON (still no raw key) for scripting. `vz init --force` re-mints and overwrites the stored key.
+
 For example, `vz reddit search "notion alternative" --type comments` or `vz x profile nasa`. Every platform namespace also has its own `resolve-url`: `vz reddit resolve-url <url>`, `vz x resolve-url <url>`.
 
-Add `--json` on any command for machine-readable output (the raw envelope). Auth via `--key <apiKey>` or the `VEEZEE_API_KEY` env var; omit both for keyless calls. `--base-url` overrides the API host. Exit codes: `0` success, `1` failure, `2` usage error, `4` auth required. Run `vz --help` (or no args) for examples.
+Add `--json` on any command for machine-readable output (the raw envelope). Auth resolves in order: `--key <apiKey>`, then the `VEEZEE_API_KEY` env var, then `~/.veezee/config` from `vz init`. `--base-url` overrides the API host. Exit codes: `0` success, `1` failure, `2` usage error, `4` auth required. Run `vz --help` (or no args) for examples.
 
 ## Agent skills
 

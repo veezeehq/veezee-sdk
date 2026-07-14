@@ -86,7 +86,7 @@ function problem(code: string, message: string, extra: Record<string, unknown> =
   return { code, message, doc_url: "https://veezee.io/docs/errors", is_retriable: false, ...extra };
 }
 
-test("new VeezeeClient() with no apiKey calls the data routes with no Authorization header (keyless)", async () => {
+test("new VeezeeClient() with no apiKey sends no Authorization header (the server answers KEY_REQUIRED; transport just omits the header)", async () => {
   const seen: { auth?: string } = {};
   const client = new VeezeeClient({
     fetch: async (_url, init) => {
@@ -203,7 +203,7 @@ test("client.linkedin methods stay bound when destructured", async () => {
   assert.equal(envelope.common.full_name, "Ada Lovelace");
 });
 
-test("client.resolveUrl() hits GET /v1/resolve-url and works keyless", async () => {
+test("client.resolveUrl() hits GET /v1/linkedin/resolve-url and surfaces usage.free_tier_hint from the envelope", async () => {
   const seen: { path?: string; auth?: string } = {};
   const client = new VeezeeClient({
     fetch: async (url, init) => {
@@ -218,7 +218,7 @@ test("client.resolveUrl() hits GET /v1/resolve-url and works keyless", async () 
         common: { input_url: "https://www.linkedin.com/in/example", type: "person", id: "urn:li:fsd_profile:example", handle: "example", canonical_url: "https://www.linkedin.com/in/example" },
         platform_fields: {},
         freshness: null,
-        usage: { receipt_id: "rcpt_5", credits_quoted: 2, credits_charged: 2, balance_remaining: null, keyless_hint: "Drew from the per-IP daily budget. Buy a key for your own balance: https://veezee.io/upgrade" },
+        usage: { receipt_id: "rcpt_5", credits_quoted: 2, credits_charged: 2, balance_remaining: null, free_tier_hint: "Drew from the per-IP daily free tier. Paying upgrades this same key: https://veezee.io/upgrade" },
       });
     },
   });
@@ -226,7 +226,7 @@ test("client.resolveUrl() hits GET /v1/resolve-url and works keyless", async () 
   assert.equal(seen.path, "/v1/linkedin/resolve-url");
   assert.equal(seen.auth, undefined);
   assert.equal(envelope.common.type, "person");
-  assert.equal(envelope.usage.keyless_hint, "Drew from the per-IP daily budget. Buy a key for your own balance: https://veezee.io/upgrade");
+  assert.equal(envelope.usage.free_tier_hint, "Drew from the per-IP daily free tier. Paying upgrades this same key: https://veezee.io/upgrade");
 });
 
 test("client.getUsage() hits GET /v1/usage and surfaces platforms + manage_url", async () => {
@@ -240,21 +240,28 @@ test("client.getUsage() hits GET /v1/usage and surfaces platforms + manage_url",
   assert.equal(envelope.common.manage_url, "https://veezee.io/manage?account=acc_123&token=abc");
 });
 
-test("a keyless getUsage() call throws UNAUTHORIZED (server requires an account for get_usage)", async () => {
+test("an un-keyed getUsage() call throws KEY_REQUIRED carrying mint_url (run `vz init` to fix)", async () => {
   const client = new VeezeeClient({
-    fetch: async () => jsonResponse(401, problem("UNAUTHORIZED", "get_usage needs an API key.")),
+    fetch: async () =>
+      jsonResponse(
+        401,
+        problem("KEY_REQUIRED", "This call needs a key. Run `vz init` to mint a free one.", {
+          mint_url: "https://api.veezee.io/v1/keys/mint",
+        })
+      ),
   });
   await assert.rejects(
     () => client.getUsage(),
     (err: unknown) => {
       assert.ok(err instanceof VeezeeError);
-      assert.equal(err.code, "UNAUTHORIZED");
+      assert.equal(err.code, "KEY_REQUIRED");
+      assert.equal(err.mint_url, "https://api.veezee.io/v1/keys/mint");
       return true;
     }
   );
 });
 
-test("client.checkout() works keyless: POST /v1/checkout with no Authorization header", async () => {
+test("client.checkout() works without a key: POST /v1/checkout with no Authorization header", async () => {
   const seen: { path?: string; method?: string; auth?: string; body?: unknown } = {};
   const client = new VeezeeClient({
     fetch: async (url, init) => {

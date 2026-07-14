@@ -12,9 +12,10 @@ Node 20+. Zero runtime dependencies.
 
 ## Auth
 
-- No key needed to start: `new VeezeeClient()` with no arguments calls keyless under a small free per-IP daily budget (recent data only, no realtime).
-- When the free budget runs out, calls throw a payment-fixable `VeezeeError` carrying `upgrade_url`: buy a key at https://veezee.io/upgrade (shown exactly once at checkout), then pass `new VeezeeClient({ apiKey })` (or read it from `VEEZEE_API_KEY`).
-- `getUsage()` is the one call that always needs a key; a keyless caller has no account to report on.
+- Every call needs a key, and getting one is a single free call: run `vz init` in a shell, or call `await client.provision()`. Both POST `https://api.veezee.io/v1/keys/mint` (no auth, no body, no signup) and store the key in `~/.veezee/config` (0600), never in stdout or a chat transcript.
+- A call with no resolvable key throws `VeezeeError` with `code: "KEY_REQUIRED"` and `mint_url`: self-provision as above, then retry. Key resolution order: explicit `apiKey`/`--key` > `VEEZEE_API_KEY` env > `~/.veezee/config`.
+- The key itself carries no allowance. The free tier is a per-IP, per-day budget (20 credits/day, recent data only, no realtime, first page only), metered against the calling IP.
+- When the free tier runs out, calls throw a payment-fixable `VeezeeError` carrying `upgrade_url` (give it to your human, no login required). Paying credits the SAME key: nothing to reconfigure, the next call just works.
 
 ## Idempotency
 
@@ -25,14 +26,14 @@ Node 20+. Zero runtime dependencies.
 
 - Catch `VeezeeError` (exported from the package root). `err.message` is written as the next-turn instruction, not a log line: read and act on it.
 - `err.is_retriable` tells you if the SDK already tried retrying; if it still threw, further blind retries by you will not help unless `err.code` is one of the retriable set.
-- `err.code === "UNAUTHORIZED"` means fix auth (pass a valid key), not retry. `TRIAL_CAP_EXCEEDED` means the free budget is spent: wait `retry_after_seconds` or buy a key at `upgrade_url`. `NOT_ENTITLED` means the account lacks that platform; it is not payment-fixable from inside the call.
+- `err.code === "KEY_REQUIRED"` means no key was sent: run `vz init` or `provision()`, then retry. `UNAUTHORIZED` means the key sent is invalid: fix auth, not retry. `TRIAL_CAP_EXCEEDED` means today's free tier is spent: wait `retry_after_seconds` or add credits at `upgrade_url` (the same key keeps working). `NOT_ENTITLED` means the account lacks that platform; it is not payment-fixable from inside the call.
 
 ## Cost control
 
-- `client.linkedin.getProfile`'s first 2 sections are free with the base fetch; `client.linkedin.searchPeople` prices per page, and keyless/trial callers are capped at `limit: 10` per search (a paid key raises the cap).
+- `client.linkedin.getProfile`'s first 2 sections are free with the base fetch; `client.linkedin.searchPeople` prices per page, and trial keys are capped at `limit: 10` per search (paying raises the cap on the same key).
 - Pass `max_credits` on any metered call to cap its own spend: nothing is charged if the quote would exceed it.
-- With a key, `getUsage()` is free and unmetered; call it to check balance before a batch.
+- `getUsage()` is free, exempt from the rate limit, and works on every key, trial included; check the budget first, before a batch.
 
 ## CLI
 
-The package also installs a `veezee` bin (see `README.md` for commands: `veezee linkedin profile|search|company|posts`, `veezee usage`, `veezee resolve-url`). It reads the key from `--key` or `VEEZEE_API_KEY` (both optional: keyless works), supports `--json` for machine output, and uses exit codes `0/1/2/4` (success/failure/usage-error/auth-required) so scripts can branch on them.
+The package also installs a `veezee` bin with `vz` as an alias (see `README.md` for commands: `vz init`, `veezee linkedin profile|search|company|posts`, `veezee usage`, `veezee resolve-url`). Run `vz init` once to self-provision; after that the key resolves from `--key`, then `VEEZEE_API_KEY`, then `~/.veezee/config`. `--json` gives machine output, and exit codes are `0/1/2/4` (success/failure/usage-error/auth-required). Exit 4 with a `KEY_REQUIRED` message means run `vz init` and retry.
