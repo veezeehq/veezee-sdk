@@ -4,7 +4,8 @@
 // tools (resolve-url, usage) are top-level. stdout = data, stderr = messages.
 // Exit codes: 0 success, 1 failure, 2 usage error, 4 auth required.
 import { SDK_VERSION, VeezeeClient, VeezeeError } from "./client.js";
-import { configFilePath, maskKey, resolveApiKey, writeConfig, type ResolvedKey } from "./config.js";
+import { configFilePath, maskKey, readConfig, resolveApiKey, resolveMgmtToken, updateConfig, type ResolvedKey } from "./config.js";
+import { runBrowserLogin, runDeviceLogin, type LoginResult } from "./login.js";
 import type {
   Freshness,
   MintKeyResult,
@@ -33,6 +34,7 @@ Every call needs a key. Run 'vz init' once to mint a free trial key and store
 it in ~/.veezee/config; every command below then works with no extra flags.
 Free tier: 20 credits/IP/day, recent data, first page only. Buy credits any
 time at https://veezee.io/upgrade; that upgrade credits the same key.
+The key spends; signing in adds a management token for key management.
 
 USAGE
   veezee <command> [subcommand] [args] [flags]
@@ -57,9 +59,20 @@ COMMANDS
   x resolve-url <url>                identify an X URL
   resolve-url <url>                  identify a LinkedIn URL (person/company/post)
   usage                              check credits, plan, and recent charges (requires a key)
+  login [--device] [--no-browser]    sign in and store a management token (idempotent identity)
+  logout                             clear the locally stored management token
+  keys list [--account <id>]         list this account's keys
+  keys create [--label <name>] [--account <id>]  create a key; api_key is shown once
+  keys revoke <key_id> [--account <id>]  revoke a key
+  keys rotate <key_id> [--account <id>]  rotate a key's secret; api_key is shown once
+  alert <threshold|off> [--account <id>]  set or clear the low-balance email alert
 
 GLOBAL FLAGS
-  --json                 print the raw response envelope as JSON to stdout
+  --json                 print the raw response envelope as JSON to stdout; errors print their
+                         machine-readable shape as JSON too
+  --max-credits <n>      cap a data call's spend in credits; an over-quote call fails with
+                         nothing charged and reports credits_required
+  --version              print the CLI version and exit 0
   --key <apiKey>          API key; else VEEZEE_API_KEY env var; else ~/.veezee/config from 'vz init'
   --base-url <url>       override the API base URL (default https://api.veezee.io)
   -h, --help              show this help and exit 0
@@ -67,7 +80,9 @@ GLOBAL FLAGS
 COMMAND FLAGS
   init --force            re-mint a key even if one is already configured, overwriting it
   linkedin profile get --sections about,experience,education,skills --realtime
-  linkedin search --keywords <text> --title <text> --company <text> --limit <n>
+  linkedin search --keywords <text> --title <text> --company <text> --past-company <text>
+                  --school <text> --first-name <text> --last-name <text> --limit <n>
+                  --cursor <c> --freshness recent|realtime
   reddit search --type posts|comments|subreddits|users --sort <val> --range <val> --cursor <c>
   reddit subreddit --include-settings
   reddit subreddit-posts --sort <val> --range <val> --cursor <c>
@@ -76,6 +91,9 @@ COMMAND FLAGS
   x search --type recent|popular|people --cursor <c>
   x profile --by screen_name|id
   x tweets --mode posts|posts_and_replies|highlights --no-retweets --cursor <c>
+  login --device          headless code-entry flow instead of a browser callback
+  login --no-browser      print the login URL only; do not try to open a browser
+  keys/alert --key <vzm_...>  management token; else VEEZEE_MGMT_TOKEN env; else 'vz login'
 
 EXAMPLES
   vz init
@@ -97,12 +115,20 @@ EXAMPLES
   vz x tweet 2054497961162478079
   vz x resolve-url https://x.com/nasa/status/2054497961162478079
   vz usage --key vz_live_... --json
+  vz login
+  vz login --device
+  vz keys list
+  vz keys create --label "prod key"
+  vz keys revoke key_abc123
+  vz alert 500
+  vz alert off
+  vz logout
 
 EXIT CODES
   0  success
   1  failure
-  2  usage error (bad command/flags)
-  4  auth required (no key, or UNAUTHORIZED/NOT_ENTITLED/KEY_REQUIRED from the API)
+  2  usage error (bad command, unknown flag, or INVALID_INPUT from the API)
+  4  auth required (no key/token, or UNAUTHORIZED/NOT_ENTITLED/KEY_REQUIRED/AUTH_REQUIRED from the API)
 
 Docs: https://veezee.io/docs
 `;
@@ -144,6 +170,29 @@ function parseArgs(argv: string[]): ParsedArgs {
 
 class UsageError extends Error {}
 
+// Strict flags: every command names what it understands; anything else is a
+// hard usage error (exit 2). The old parser silently swallowed unknown flags,
+// so a typo'd --max-credits or an unwired --school no-opped invisibly --
+// worse than not existing (2026-07-15 doc-flow audit).
+const GLOBAL_FLAGS = ["json", "key", "base-url", "help", "version"];
+function checkFlags(flags: Record<string, string | boolean>, ...allowed: string[]): void {
+  const ok = new Set([...GLOBAL_FLAGS, ...allowed]);
+  for (const name of Object.keys(flags)) {
+    if (!ok.has(name)) {
+      throw new UsageError(`Unknown flag --${name}. Flags for this command: ${[...ok].map((f) => `--${f}`).join(", ")}`);
+    }
+  }
+}
+
+/** --max-credits <n>: per-call spend cap, forwarded as max_credits. */
+function maxCreditsFlag(flags: Record<string, string | boolean>): number | undefined {
+  const v = flags["max-credits"];
+  if (v === undefined) return undefined;
+  const n = typeof v === "string" ? Number(v) : NaN;
+  if (!Number.isFinite(n) || n <= 0) throw new UsageError("--max-credits needs a positive number, e.g. --max-credits 20");
+  return n;
+}
+
 function fail(message: string): never {
   process.stderr.write(`${message}\n`);
   process.exit(2);
@@ -154,8 +203,26 @@ function printJson(value: unknown): void {
 }
 
 function exitCodeFor(err: VeezeeError): number {
-  if (err.code === "UNAUTHORIZED" || err.code === "NOT_ENTITLED" || err.code === "KEY_REQUIRED") return 4;
+  if (err.code === "UNAUTHORIZED" || err.code === "NOT_ENTITLED" || err.code === "KEY_REQUIRED" || err.code === "AUTH_REQUIRED") return 4;
+  if (err.code === "INVALID_INPUT") return 2; // bad flag value = usage error, per the documented taxonomy
   return 1;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Resolves a vzm_ management token for the keys/alert commands, or fails the command with the
+ * standard exit-4 auth-required message. `--key` only counts here when it looks like a
+ * management token (vzm_...); a data key passed by mistake falls through to the other sources. */
+async function requireMgmtToken(explicitKeyFlag: string | undefined): Promise<string> {
+  const explicit = explicitKeyFlag && explicitKeyFlag.startsWith("vzm_") ? explicitKeyFlag : undefined;
+  const resolved = await resolveMgmtToken(explicit);
+  if (!resolved) {
+    process.stderr.write(`Run 'vz login' first, or pass --key vzm_...\n`);
+    process.exit(4);
+  }
+  return resolved.token;
 }
 
 /** `vz init`: mint (or reuse) a key and store it in ~/.veezee/config. Never prints the raw key. */
@@ -189,7 +256,7 @@ async function runInit(client: VeezeeClient, existing: ResolvedKey | null, opts:
     process.exit(1);
   }
 
-  const persisted = await writeConfig({
+  const persisted = await updateConfig({
     key: minted.key,
     key_hint: minted.key_hint,
     account_id: minted.account_id,
@@ -218,6 +285,128 @@ async function runInit(client: VeezeeClient, existing: ResolvedKey | null, opts:
   }
 }
 
+/** `vz login [--device] [--no-browser]`: proves an email and stores a vzm_ management token in
+ * ~/.veezee/config. Never prints the raw token, only a masked hint. */
+async function runLogin(baseUrl: string | undefined, flags: Record<string, string | boolean>): Promise<void> {
+  const site = process.env.VEEZEE_SITE_URL || "https://veezee.io";
+  const write = (s: string) => process.stdout.write(s);
+  const loginClient = new VeezeeClient({ baseUrl, userAgent: `veezee-cli/${SDK_VERSION}` });
+
+  let result: LoginResult;
+  if (flags.device) {
+    result = await runDeviceLogin(loginClient, { write, sleep });
+  } else {
+    const claim = (await readConfig())?.account_id;
+    result = await runBrowserLogin({ site, claim, openInBrowser: !flags["no-browser"], timeoutMs: 10 * 60_000, write });
+  }
+
+  const persisted = await updateConfig({
+    mgmt_token: result.token,
+    mgmt_token_expires_at: result.expires_at,
+    email: result.email,
+  });
+  const path = await configFilePath();
+  if (!persisted) {
+    process.stderr.write(`Signed in but could not write ${path}. The token is held in memory only for this process.\n`);
+  }
+  process.stdout.write(`Signed in as ${result.email}.\n`);
+  process.stdout.write(`Management token: ${maskKey(result.token)} (expires ${new Date(result.expires_at).toISOString().slice(0, 10)})\n`);
+  process.stdout.write(`Config: ${path}\n`);
+  process.stdout.write(`Try: vz keys list\n`);
+}
+
+/** `vz logout`: clears the locally stored management token. Does not revoke it server-side. */
+async function runLogout(): Promise<void> {
+  await updateConfig({ mgmt_token: undefined, mgmt_token_expires_at: undefined, email: undefined });
+  process.stdout.write(`Signed out. The management token is cleared locally.\n`);
+  process.stdout.write(`It still works until it expires; revoke it from the dashboard if you need it invalidated now.\n`);
+}
+
+/** `vz keys list|create|revoke|rotate`. All four share management-token auth resolution and an
+ * `--account <id>` override. */
+async function runKeys(
+  sub: string | undefined,
+  args: string[],
+  flags: Record<string, string | boolean>,
+  baseUrl: string | undefined,
+  asJson: boolean
+): Promise<void> {
+  const token = await requireMgmtToken(typeof flags.key === "string" ? flags.key : undefined);
+  const client = new VeezeeClient({ apiKey: token, baseUrl, userAgent: `veezee-cli/${SDK_VERSION}` });
+  const account_id = typeof flags.account === "string" ? flags.account : undefined;
+
+  switch (sub) {
+    case "list": {
+      const result = await client.listKeys({ account_id });
+      if (asJson) {
+        printJson(result);
+        return;
+      }
+      for (const k of result.keys) {
+        process.stdout.write(`${k.label ?? "unnamed"}  ${k.key_hint ?? "-"}  ${k.id}  ${new Date(k.created_at).toISOString().slice(0, 10)}\n`);
+      }
+      return;
+    }
+
+    case "create": {
+      const label = typeof flags.label === "string" ? flags.label : undefined;
+      const result = await client.createKey({ label, account_id });
+      if (asJson) {
+        printJson(result);
+        return;
+      }
+      process.stderr.write(`Shown once, store it now.\n`);
+      process.stdout.write(`${result.api_key}\n`);
+      return;
+    }
+
+    case "revoke": {
+      const keyId = args[0];
+      if (!keyId) throw new UsageError("Usage: veezee keys revoke <key_id> [--account <id>]");
+      const result = await client.revokeKey({ key_id: keyId, account_id });
+      if (asJson) {
+        printJson(result);
+        return;
+      }
+      process.stdout.write(`Revoked ${result.key_id}.\n`);
+      return;
+    }
+
+    case "rotate": {
+      const keyId = args[0];
+      if (!keyId) throw new UsageError("Usage: veezee keys rotate <key_id> [--account <id>]");
+      const result = await client.rotateKey({ key_id: keyId, account_id });
+      if (asJson) {
+        printJson(result);
+        return;
+      }
+      process.stderr.write(`Shown once, store it now.\n`);
+      process.stdout.write(`${result.api_key}\n`);
+      return;
+    }
+
+    default:
+      throw new UsageError(`Usage: veezee keys <list|create|revoke|rotate> ...\n\n${HELP}`);
+  }
+}
+
+/** `vz alert <threshold|off>`: sets or clears the low-balance email alert. */
+async function runAlert(arg: string | undefined, flags: Record<string, string | boolean>, baseUrl: string | undefined, asJson: boolean): Promise<void> {
+  if (!arg) throw new UsageError("Usage: veezee alert <threshold|off> [--account <id>]");
+  const threshold = arg === "off" ? null : Number(arg);
+  if (threshold !== null && !Number.isFinite(threshold)) throw new UsageError("Usage: veezee alert <threshold|off> [--account <id>]");
+
+  const token = await requireMgmtToken(typeof flags.key === "string" ? flags.key : undefined);
+  const client = new VeezeeClient({ apiKey: token, baseUrl, userAgent: `veezee-cli/${SDK_VERSION}` });
+  const account_id = typeof flags.account === "string" ? flags.account : undefined;
+  const result = await client.setBalanceAlert({ threshold, account_id });
+  if (asJson) {
+    printJson(result);
+    return;
+  }
+  process.stdout.write(result.alert_threshold === null ? "Balance alert turned off.\n" : `Balance alert set at ${result.alert_threshold} credits.\n`);
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv.length === 0) {
@@ -228,6 +417,10 @@ async function main(): Promise<void> {
   const { positionals, flags } = parseArgs(argv);
   if (flags.help) {
     process.stdout.write(HELP);
+    process.exit(0);
+  }
+  if (flags.version) {
+    process.stdout.write(`${SDK_VERSION}\n`);
     process.exit(0);
   }
 
@@ -243,7 +436,33 @@ async function main(): Promise<void> {
   try {
     switch (command) {
       case "init": {
+        checkFlags(flags, "force");
         await runInit(client, resolvedKey, { force: Boolean(flags.force), asJson });
+        return;
+      }
+
+      case "login": {
+        checkFlags(flags, "device", "no-browser");
+        await runLogin(baseUrl, flags);
+        return;
+      }
+
+      case "logout": {
+        checkFlags(flags);
+        await runLogout();
+        return;
+      }
+
+      case "keys": {
+        checkFlags(flags, "label", "account");
+        const [sub, ...keysRest] = rest;
+        await runKeys(sub, keysRest, flags, baseUrl, asJson);
+        return;
+      }
+
+      case "alert": {
+        checkFlags(flags, "account");
+        await runAlert(rest[0], flags, baseUrl, asJson);
         return;
       }
 
@@ -252,10 +471,11 @@ async function main(): Promise<void> {
         switch (sub) {
           case "profile": {
             const [verb, identifier] = linkedinRest;
-            if (verb !== "get" || !identifier) throw new UsageError("Usage: veezee linkedin profile get <identifier> [--sections a,b] [--realtime]");
+            if (verb !== "get" || !identifier) throw new UsageError("Usage: veezee linkedin profile get <identifier> [--sections a,b] [--realtime] [--max-credits <n>]");
+            checkFlags(flags, "sections", "realtime", "max-credits");
             const sections = typeof flags.sections === "string" ? (flags.sections.split(",").filter(Boolean) as ProfileSection[]) : undefined;
             const freshness: Freshness | undefined = flags.realtime ? "realtime" : undefined;
-            const envelope = await client.linkedin.getProfile({ identifier, sections, freshness });
+            const envelope = await client.linkedin.getProfile({ identifier, sections, freshness, max_credits: maxCreditsFlag(flags) });
             if (asJson) {
               printJson(envelope);
             } else {
@@ -270,12 +490,20 @@ async function main(): Promise<void> {
           }
 
           case "search": {
+            checkFlags(flags, "keywords", "title", "company", "past-company", "school", "first-name", "last-name", "limit", "cursor", "freshness", "max-credits");
             const limit = typeof flags.limit === "string" ? Number(flags.limit) : undefined;
             const envelope = await client.linkedin.searchPeople({
               keywords: typeof flags.keywords === "string" ? flags.keywords : undefined,
               title: typeof flags.title === "string" ? flags.title : undefined,
               current_company: typeof flags.company === "string" ? flags.company : undefined,
+              past_company: typeof flags["past-company"] === "string" ? flags["past-company"] : undefined,
+              school: typeof flags.school === "string" ? flags.school : undefined,
+              first_name: typeof flags["first-name"] === "string" ? flags["first-name"] : undefined,
+              last_name: typeof flags["last-name"] === "string" ? flags["last-name"] : undefined,
+              cursor: typeof flags.cursor === "string" ? flags.cursor : undefined,
+              freshness: typeof flags.freshness === "string" ? (flags.freshness as Freshness) : undefined,
               limit,
+              max_credits: maxCreditsFlag(flags),
             });
             if (asJson) {
               printJson(envelope);
@@ -291,8 +519,9 @@ async function main(): Promise<void> {
 
           case "company": {
             const [verb, identifier] = linkedinRest;
-            if (verb !== "get" || !identifier) throw new UsageError("Usage: veezee linkedin company get <identifier>");
-            const envelope = await client.linkedin.getCompany({ identifier });
+            if (verb !== "get" || !identifier) throw new UsageError("Usage: veezee linkedin company get <identifier> [--max-credits <n>]");
+            checkFlags(flags, "max-credits");
+            const envelope = await client.linkedin.getCompany({ identifier, max_credits: maxCreditsFlag(flags) });
             if (asJson) {
               printJson(envelope);
             } else {
@@ -308,8 +537,9 @@ async function main(): Promise<void> {
 
           case "posts": {
             const [verb, identifier] = linkedinRest;
-            if (verb !== "get" || !identifier) throw new UsageError("Usage: veezee linkedin posts get <identifier>");
-            const envelope = await client.linkedin.getPosts({ identifier });
+            if (verb !== "get" || !identifier) throw new UsageError("Usage: veezee linkedin posts get <identifier> [--max-credits <n>]");
+            checkFlags(flags, "cursor", "max-credits");
+            const envelope = await client.linkedin.getPosts({ identifier, cursor: typeof flags.cursor === "string" ? flags.cursor : undefined, max_credits: maxCreditsFlag(flags) });
             if (asJson) {
               printJson(envelope);
             } else {
@@ -333,13 +563,15 @@ async function main(): Promise<void> {
         switch (sub) {
           case "search": {
             const query = redditRest[0];
-            if (!query) throw new UsageError("Usage: veezee reddit search <query> [--type posts|comments|subreddits|users] [--sort <val>] [--range <val>]");
+            if (!query) throw new UsageError("Usage: veezee reddit search <query> [--type posts|comments|subreddits|users] [--sort <val>] [--range <val>] [--max-credits <n>]");
+            checkFlags(flags, "type", "sort", "range", "cursor", "max-credits");
             const envelope = await client.reddit.search({
               query,
               type: typeof flags.type === "string" ? (flags.type as RedditSearchType) : undefined,
               sort: typeof flags.sort === "string" ? (flags.sort as RedditSearchSort) : undefined,
               range: typeof flags.range === "string" ? (flags.range as RedditRange) : undefined,
               cursor: typeof flags.cursor === "string" ? flags.cursor : undefined,
+              max_credits: maxCreditsFlag(flags),
             });
             if (asJson) {
               printJson(envelope);
@@ -364,8 +596,9 @@ async function main(): Promise<void> {
 
           case "subreddit": {
             const subredditName = redditRest[0];
-            if (!subredditName) throw new UsageError("Usage: veezee reddit subreddit <name> [--include-settings]");
-            const envelope = await client.reddit.getSubreddit({ subreddit_name: subredditName, include_settings: Boolean(flags["include-settings"]) });
+            if (!subredditName) throw new UsageError("Usage: veezee reddit subreddit <name> [--include-settings] [--max-credits <n>]");
+            checkFlags(flags, "include-settings", "max-credits");
+            const envelope = await client.reddit.getSubreddit({ subreddit_name: subredditName, include_settings: Boolean(flags["include-settings"]), max_credits: maxCreditsFlag(flags) });
             if (asJson) {
               printJson(envelope);
             } else {
@@ -381,12 +614,15 @@ async function main(): Promise<void> {
 
           case "subreddit-posts": {
             const subredditName = redditRest[0];
-            if (!subredditName) throw new UsageError("Usage: veezee reddit subreddit-posts <name> [--sort <val>] [--range <val>]");
+            if (!subredditName) throw new UsageError("Usage: veezee reddit subreddit-posts <name> [--sort <val>] [--range <val>] [--include-promoted] [--max-credits <n>]");
+            checkFlags(flags, "sort", "range", "include-promoted", "cursor", "max-credits");
             const envelope = await client.reddit.getSubredditPosts({
               subreddit_name: subredditName,
               sort: typeof flags.sort === "string" ? (flags.sort as RedditSubredditSort) : undefined,
               range: typeof flags.range === "string" ? (flags.range as RedditRange) : undefined,
+              include_promoted: flags["include-promoted"] ? true : undefined,
               cursor: typeof flags.cursor === "string" ? flags.cursor : undefined,
+              max_credits: maxCreditsFlag(flags),
             });
             if (asJson) {
               printJson(envelope);
@@ -400,9 +636,10 @@ async function main(): Promise<void> {
 
           case "user": {
             const username = redditRest[0];
-            if (!username) throw new UsageError("Usage: veezee reddit user <username> [--sections comments,posts,subreddits]");
+            if (!username) throw new UsageError("Usage: veezee reddit user <username> [--sections comments,posts,subreddits] [--max-credits <n>]");
+            checkFlags(flags, "sections", "max-credits");
             const sections = typeof flags.sections === "string" ? (flags.sections.split(",").filter(Boolean) as RedditUserSection[]) : undefined;
-            const envelope = await client.reddit.getUser({ username, sections });
+            const envelope = await client.reddit.getUser({ username, sections, max_credits: maxCreditsFlag(flags) });
             if (asJson) {
               printJson(envelope);
             } else {
@@ -417,7 +654,8 @@ async function main(): Promise<void> {
 
           case "post": {
             const idsArg = redditRest[0];
-            if (!idsArg) throw new UsageError("Usage: veezee reddit post <id1,id2,...> [--detail concise|full] [--comment-id <id>] [--sort <val>]");
+            if (!idsArg) throw new UsageError("Usage: veezee reddit post <id1,id2,...> [--detail concise|full] [--comment-id <id>] [--sort <val>] [--max-credits <n>]");
+            checkFlags(flags, "detail", "comment-id", "sort", "cursor", "max-credits");
             const postIds = idsArg.split(",").filter(Boolean);
             const envelope = await client.reddit.getPost({
               post_ids: postIds,
@@ -425,6 +663,7 @@ async function main(): Promise<void> {
               comment_id: typeof flags["comment-id"] === "string" ? flags["comment-id"] : undefined,
               sort: typeof flags.sort === "string" ? (flags.sort as RedditThreadSort) : undefined,
               cursor: typeof flags.cursor === "string" ? flags.cursor : undefined,
+              max_credits: maxCreditsFlag(flags),
             });
             if (asJson) {
               printJson(envelope);
@@ -443,6 +682,7 @@ async function main(): Promise<void> {
           case "resolve-url": {
             const url = redditRest[0];
             if (!url) throw new UsageError("Usage: veezee reddit resolve-url <url>");
+            checkFlags(flags);
             const envelope = await client.reddit.resolveUrl({ url });
             if (asJson) {
               printJson(envelope);
@@ -463,11 +703,13 @@ async function main(): Promise<void> {
         switch (sub) {
           case "search": {
             const query = xRest[0];
-            if (!query) throw new UsageError("Usage: veezee x search <query> [--type recent|popular|people]");
+            if (!query) throw new UsageError("Usage: veezee x search <query> [--type recent|popular|people] [--max-credits <n>]");
+            checkFlags(flags, "type", "cursor", "max-credits");
             const envelope = await client.x.search({
               query,
               type: typeof flags.type === "string" ? (flags.type as XSearchType) : undefined,
               cursor: typeof flags.cursor === "string" ? flags.cursor : undefined,
+              max_credits: maxCreditsFlag(flags),
             });
             if (asJson) {
               printJson(envelope);
@@ -488,8 +730,9 @@ async function main(): Promise<void> {
 
           case "profile": {
             const identifier = xRest[0];
-            if (!identifier) throw new UsageError("Usage: veezee x profile <identifier> [--by screen_name|id]");
-            const envelope = await client.x.getProfile({ identifier, by: typeof flags.by === "string" ? (flags.by as XIdentifierBy) : undefined });
+            if (!identifier) throw new UsageError("Usage: veezee x profile <identifier> [--by screen_name|id] [--max-credits <n>]");
+            checkFlags(flags, "by", "max-credits");
+            const envelope = await client.x.getProfile({ identifier, by: typeof flags.by === "string" ? (flags.by as XIdentifierBy) : undefined, max_credits: maxCreditsFlag(flags) });
             if (asJson) {
               printJson(envelope);
             } else {
@@ -505,12 +748,14 @@ async function main(): Promise<void> {
 
           case "tweets": {
             const identifier = xRest[0];
-            if (!identifier) throw new UsageError("Usage: veezee x tweets <identifier> [--mode posts|posts_and_replies|highlights] [--no-retweets]");
+            if (!identifier) throw new UsageError("Usage: veezee x tweets <identifier> [--mode posts|posts_and_replies|highlights] [--no-retweets] [--max-credits <n>]");
+            checkFlags(flags, "mode", "no-retweets", "cursor", "max-credits");
             const envelope = await client.x.getTweets({
               identifier,
               mode: typeof flags.mode === "string" ? (flags.mode as XTimelineMode) : undefined,
               include_retweets: flags["no-retweets"] ? false : undefined,
               cursor: typeof flags.cursor === "string" ? flags.cursor : undefined,
+              max_credits: maxCreditsFlag(flags),
             });
             if (asJson) {
               printJson(envelope);
@@ -527,8 +772,9 @@ async function main(): Promise<void> {
 
           case "tweet": {
             const tweetId = xRest[0];
-            if (!tweetId) throw new UsageError("Usage: veezee x tweet <tweet_id>");
-            const envelope = await client.x.getTweet({ tweet_id: tweetId });
+            if (!tweetId) throw new UsageError("Usage: veezee x tweet <tweet_id> [--max-credits <n>]");
+            checkFlags(flags, "max-credits");
+            const envelope = await client.x.getTweet({ tweet_id: tweetId, max_credits: maxCreditsFlag(flags) });
             if (asJson) {
               printJson(envelope);
             } else {
@@ -544,6 +790,7 @@ async function main(): Promise<void> {
           case "resolve-url": {
             const url = xRest[0];
             if (!url) throw new UsageError("Usage: veezee x resolve-url <url>");
+            checkFlags(flags);
             const envelope = await client.x.resolveUrl({ url });
             if (asJson) {
               printJson(envelope);
@@ -562,6 +809,7 @@ async function main(): Promise<void> {
       case "resolve-url": {
         const url = rest[0];
         if (!url) throw new UsageError("Usage: veezee resolve-url <url>");
+        checkFlags(flags);
         const envelope = await client.resolveUrl({ url });
         if (asJson) {
           printJson(envelope);
@@ -573,6 +821,7 @@ async function main(): Promise<void> {
       }
 
       case "usage": {
+        checkFlags(flags);
         const envelope = await client.getUsage();
         if (asJson) {
           printJson(envelope);
@@ -594,9 +843,14 @@ async function main(): Promise<void> {
       fail(err.message);
     }
     if (err instanceof VeezeeError) {
+      // --json promises machine-readable output; that must hold on errors
+      // too, or code parsing stdout gets nothing exactly when it matters.
+      if (asJson) printJson(err.toShape());
       process.stderr.write(`${err.message}\n`);
       if (err.code === "KEY_REQUIRED") {
         process.stderr.write(`Run 'vz init' to mint a free trial key, then retry.\n`);
+      } else if (err.code === "AUTH_REQUIRED") {
+        process.stderr.write(`Run 'vz login' to add a management token, then retry.\n`);
       }
       process.exit(exitCodeFor(err));
     }

@@ -1,6 +1,8 @@
 # @veezee/sdk
 
-Typed REST client and CLI for the [Veezee API](https://veezee.io): LinkedIn, Reddit, and X (formerly Twitter) data for AI agents, metered in credits with per-call receipts. Zero runtime dependencies, built on Node 20's global `fetch`. Current version: 0.4.0.
+Typed REST client and CLI for the [Veezee API](https://veezee.io): LinkedIn, Reddit, and X (formerly Twitter) data for AI agents, metered in credits with per-call receipts. Zero runtime dependencies, built on Node 20's global `fetch`. Current version: 0.6.0.
+
+The key spends; signing in adds a management token for key management. `vz init` mints a key with no signup: that key alone is enough to call every data endpoint. `vz login` is a separate, optional step that proves an email and stores a `vzm_` management token for listing, creating, revoking, and rotating keys, and for setting a low-balance alert.
 
 ## Install
 
@@ -24,12 +26,12 @@ npx @veezee/sdk init
 import { VeezeeClient } from "@veezee/sdk";
 
 const client = new VeezeeClient();
-await client.provision(); // reuses the key from `vz init`, or mints one the first time
+await client.mint(); // reuses the key from `vz init`, or mints one the first time
 const profile = await client.linkedin.getProfile({ identifier: "williamhgates" });
 console.log(profile.common.full_name, profile.common.headline);
 ```
 
-`provision()` is idempotent: it reuses `VEEZEE_API_KEY` or `~/.veezee/config` if either already has a key, and only mints a new one when neither does. The trial key itself carries no balance; the free tier is a per-IP, per-day allowance (20 credits/day, recent data, first page only) checked against the calling IP, not the key. Outgrow it and a call fails with `TRIAL_CAP_EXCEEDED` carrying `upgrade_url`: buy credits at [veezee.io/upgrade](https://veezee.io/upgrade) (no login required) and they land on the same key you already have. Nothing to reconfigure: same key, same config file, same code, now with a real balance.
+`mint()` is idempotent: it reuses `VEEZEE_API_KEY` or `~/.veezee/config` if either already has a key, and only mints a new one when neither does. The trial key itself carries no balance; the free tier is a per-IP, per-day allowance (20 credits/day, recent data, first page only) checked against the calling IP, not the key. Outgrow it and a call fails with `TRIAL_CAP_EXCEEDED` carrying `upgrade_url`: buy credits at [veezee.io/upgrade](https://veezee.io/upgrade) (no login required) and they land on the same key you already have. Nothing to reconfigure: same key, same config file, same code, now with a real balance.
 
 You can skip `vz init` and pass a key directly instead:
 
@@ -39,7 +41,7 @@ const client = new VeezeeClient({ apiKey: process.env.VEEZEE_API_KEY });
 
 ## Auth
 
-Every call sends `Authorization: Bearer <apiKey>`. A call with no resolvable key throws `VeezeeError` with `code: "KEY_REQUIRED"` and a `mint_url`: POST there (no auth, no body) to mint a key, or just run `vz init` or call `client.provision()`, then retry. `get_usage` always needs a key too.
+Every call sends `Authorization: Bearer <apiKey>`. A call with no resolvable key throws `VeezeeError` with `code: "KEY_REQUIRED"` and a `mint_url`: POST there (no auth, no body) to mint a key, or just run `vz init` or call `client.mint()`, then retry. `get_usage` always needs a key too.
 
 ## The API surface
 
@@ -106,7 +108,7 @@ The client retries `RATE_LIMITED`, `CONCURRENCY_LIMIT`, `UPSTREAM_UNAVAILABLE`, 
 
 Errors a payment can fix also carry `upgrade_url` (give it to your human), `credits_required` (on `INSUFFICIENT_CREDITS`: the credits the call needed), and `offer` (typed `OfferV1`): pack prices, `checkout_url` (the same link as `upgrade_url`), and `resume`, which says exactly how to retry after payment.
 
-A call made with no resolvable key throws `code: "KEY_REQUIRED"` carrying `mint_url`: run `vz init` or call `client.provision()`, then retry.
+A call made with no resolvable key throws `code: "KEY_REQUIRED"` carrying `mint_url`: run `vz init` or call `client.mint()`, then retry. A management call (`listKeys`, `createKey`, `revokeKey`, `rotateKey`, `setBalanceAlert`) made with no resolvable management token throws `code: "AUTH_REQUIRED"`: run `vz login`, then retry.
 
 ## CLI
 
@@ -115,25 +117,36 @@ The package ships a `veezee` bin, with `vz` as a short alias for the same binary
 ```
 veezee init [--force]
 veezee linkedin profile get <identifier> [--sections a,b] [--realtime]
-veezee linkedin search [--keywords x] [--title x] [--company x] [--limit n]
+veezee linkedin search [--keywords x] [--title x] [--company x] [--past-company x] [--school x] [--first-name x] [--last-name x] [--limit n] [--cursor x] [--freshness x]
 veezee linkedin company get <identifier>
 veezee linkedin posts get <identifier>
 veezee reddit search <query> [--type posts|comments|subreddits|users] [--sort x] [--range x]
-veezee reddit subreddit-posts <name> [--sort x] [--range x]
+veezee reddit subreddit <name> [--include-settings]
+veezee reddit subreddit-posts <name> [--sort x] [--range x] [--include-promoted]
 veezee reddit user <username> [--sections comments,posts,subreddits]
 veezee reddit post <id1,id2,...> [--detail concise|full] [--comment-id x]
 veezee x search <query> [--type recent|popular|people]
 veezee x profile <identifier> [--by screen_name|id]
 veezee x tweets <identifier> [--mode posts|posts_and_replies|highlights] [--no-retweets]
+veezee x tweet <tweet_id>
 veezee resolve-url <url>
 veezee usage
+veezee login [--device] [--no-browser]
+veezee logout
+veezee keys list [--account <id>]
+veezee keys create [--label <name>] [--account <id>]
+veezee keys revoke <key_id> [--account <id>]
+veezee keys rotate <key_id> [--account <id>]
+veezee alert <threshold|off> [--account <id>]
 ```
 
 Run `vz init` first (once): it mints a free trial key and writes it to `~/.veezee/config`, masked hint only ever printed to stdout, never the raw key. `vz init --json` prints the same result as JSON (still no raw key) for scripting. `vz init --force` re-mints and overwrites the stored key.
 
 For example, `vz reddit search "notion alternative" --type comments` or `vz x profile nasa`. Every platform namespace also has its own `resolve-url`: `vz reddit resolve-url <url>`, `vz x resolve-url <url>`.
 
-Add `--json` on any command for machine-readable output (the raw envelope). Auth resolves in order: `--key <apiKey>`, then the `VEEZEE_API_KEY` env var, then `~/.veezee/config` from `vz init`. `--base-url` overrides the API host. Exit codes: `0` success, `1` failure, `2` usage error, `4` auth required. Run `vz --help` (or no args) for examples.
+Add `--json` on any command for machine-readable output (the raw envelope; errors print the full error shape as JSON too). Every data command takes `--max-credits <n>` to cap spend on that call: if the quote exceeds the cap the API returns a typed error and charges nothing. Unknown flags are rejected with the valid-flag list (exit 2), never silently ignored. Auth resolves in order: `--key <apiKey>`, then the `VEEZEE_API_KEY` env var, then `~/.veezee/config` from `vz init`. `--base-url` overrides the API host. Exit codes: `0` success, `1` failure, `2` usage or invalid-input error, `4` auth required. `vz --version` prints the SDK version. Run `vz --help` (or no args) for examples.
+
+`vz login` is a separate, optional step: it proves an email (browser callback by default, or `--device` for a headless code-entry flow) and stores a `vzm_` management token in `~/.veezee/config`, masked hint only ever printed to stdout. `vz keys list|create|revoke|rotate` and `vz alert <threshold|off>` use that token, resolved in order: `--key <vzm_...>`, then `VEEZEE_MGMT_TOKEN`, then the stored token. `vz keys create` and `vz keys rotate` print the raw `api_key` to stdout once (the "shown once" warning goes to stderr): store it immediately, it cannot be retrieved again. `vz logout` clears the locally stored token; it does not revoke it server-side.
 
 ## Agent skills
 

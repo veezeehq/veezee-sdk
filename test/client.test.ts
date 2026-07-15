@@ -1,8 +1,17 @@
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { SDK_VERSION, VeezeeClient, VeezeeError } from "../src/client.js";
 import type { PersonEnvelope, UsageEnvelope } from "../src/types.js";
+
+// The client now resolves an ambient key (VEEZEE_API_KEY / ~/.veezee/config)
+// on first use, so these tests must run keyless-by-construction or a real
+// key on the test machine leaks into every "no Authorization header" assert.
+process.env.VEEZEE_CONFIG_DIR = mkdtempSync(join(tmpdir(), "veezee-client-test-"));
+delete process.env.VEEZEE_API_KEY;
 
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -427,4 +436,21 @@ test("requests carry User-Agent veezee-sdk/<version> by default; an override (th
 test("SDK_VERSION matches package.json version", async () => {
   const pkg = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
   assert.equal(SDK_VERSION, pkg.version);
+});
+
+test("quickstart truth: with VEEZEE_API_KEY set, new VeezeeClient() sends the key without mint()", async () => {
+  process.env.VEEZEE_API_KEY = "vz_trial_ambient";
+  try {
+    const seen: { auth?: string } = {};
+    const client = new VeezeeClient({
+      fetch: async (_url, init) => {
+        seen.auth = (init?.headers as Record<string, string>).authorization;
+        return jsonResponse(200, usageEnvelope());
+      },
+    });
+    await client.getUsage();
+    assert.equal(seen.auth, "Bearer vz_trial_ambient");
+  } finally {
+    delete process.env.VEEZEE_API_KEY;
+  }
 });

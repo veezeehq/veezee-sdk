@@ -1,20 +1,24 @@
 // Typed fetch wrapper over the Veezee REST API (public/openapi.json).
 // Node 20 baseline: uses global fetch, crypto.randomUUID, AbortController.
-import { maskKey, resolveApiKey, writeConfig } from "./config.js";
+import { maskKey, resolveApiKey, updateConfig } from "./config.js";
 import type {
   CheckoutArgs,
   CheckoutResult,
   CompanyEnvelope,
+  CreateKeyResult,
+  DeviceCodeResult,
+  DeviceTokenResult,
   Freshness,
   GetCompanyArgs,
   GetPostsArgs,
   GetProfileArgs,
+  KeysListResult,
   MintKeyResult,
+  MintResult,
   OfferV1,
   PeopleSearchEnvelope,
   PersonEnvelope,
   PostsEnvelope,
-  ProvisionResult,
   RedditGetPostArgs,
   RedditGetSubredditArgs,
   RedditGetSubredditPostsArgs,
@@ -26,7 +30,10 @@ import type {
   RedditThreadEnvelope,
   RedditUserEnvelope,
   ResolveUrlArgs,
+  RevokeKeyResult,
+  RotateKeyResult,
   SearchPeopleArgs,
+  SetBalanceAlertResult,
   SubredditEnvelope,
   UrlResolutionEnvelope,
   UsageEnvelope,
@@ -44,7 +51,7 @@ import type {
 
 const DEFAULT_BASE_URL = "https://api.veezee.io";
 // Keep in sync with package.json "version"; the test suite asserts they match.
-export const SDK_VERSION = "0.4.0";
+export const SDK_VERSION = "0.6.0";
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_ATTEMPTS = 3;
 const RETRIABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
@@ -99,8 +106,10 @@ export class VeezeeError extends Error implements VeezeeErrorShape {
 
 export interface VeezeeClientOptions {
   /** Paid key (vz_live_) from a browser purchase, or a vz_trial_ key. Sent as
-   * 'Authorization: Bearer <key>'. Every data call needs a key; if you don't have one yet, call
-   * `client.provision()` (or run `vz init`) to mint a free trial key and store it locally. */
+   * 'Authorization: Bearer <key>'. Every data call needs a key. When omitted, the client
+   * resolves one on first use from VEEZEE_API_KEY or ~/.veezee/config (written by `vz init` /
+   * `client.mint()`), so the quickstart works as printed in Node. No key anywhere: call
+   * `client.mint()` to mint a free trial key and store it locally. */
   apiKey?: string;
   /** Default https://api.veezee.io. */
   baseUrl?: string;
@@ -236,6 +245,12 @@ export class VeezeeClient {
 
   private async request<T>(method: "GET" | "POST", path: string, opts: RequestOptions = {}): Promise<T> {
     const { query, body, auth = true, idempotent = false } = opts;
+    // Quickstart truth: `new VeezeeClient()` after `vz init` (or with
+    // VEEZEE_API_KEY set) works without an explicit mint() call. Resolved
+    // lazily once; a no-op outside Node (resolveApiKey degrades to null).
+    if (auth && !this.apiKey) {
+      this.apiKey = (await resolveApiKey(undefined))?.key;
+    }
     const url = new URL(this.baseUrl + path);
     if (query) {
       for (const [key, value] of Object.entries(query)) {
@@ -382,6 +397,7 @@ export class VeezeeClient {
         subreddit_name: args.subreddit_name,
         sort: args.sort,
         range: args.range,
+        include_promoted: args.include_promoted,
         cursor: args.cursor,
         freshness: args.freshness,
         max_credits: args.max_credits,
@@ -471,7 +487,7 @@ export class VeezeeClient {
 
   /** GET /v1/usage. Free; exempt from the per-minute rate limit; works on every key, trial
    * included. Check the budget first. A call with no key throws KEY_REQUIRED (run `vz init`
-   * or call provision()). */
+   * or call mint()). */
   async getUsage(): Promise<UsageEnvelope> {
     return this.request("GET", "/v1/usage", {});
   }
@@ -485,8 +501,8 @@ export class VeezeeClient {
 
   /** POST /v1/keys/mint. No auth, no body. Mints a free zero-allowance trial key: the free tier
    * is a per-IP-per-day allowance, not a balance on the key. Does not persist the key or touch
-   * this.apiKey; callers decide what to do with the result. Prefer `provision()`, which does
-   * both and only mints when no key is already resolvable. */
+   * this.apiKey; callers decide what to do with the result. Prefer `mint()`, which does both and
+   * only mints when no key is already resolvable. */
   async mintKey(): Promise<MintKeyResult> {
     return this.request("POST", "/v1/keys/mint", { auth: false });
   }
@@ -495,7 +511,7 @@ export class VeezeeClient {
    * VEEZEE_API_KEY, then ~/.veezee/config), or mints a free trial key and persists it there.
    * Sets this.apiKey either way. Never returns or logs the raw key, only key_hint. This is the
    * library equivalent of `vz init`. */
-  async provision(): Promise<ProvisionResult> {
+  async mint(): Promise<MintResult> {
     const existing = await resolveApiKey(this.apiKey);
     if (existing) {
       this.apiKey = existing.key;
@@ -504,13 +520,13 @@ export class VeezeeClient {
 
     const minted = await this.mintKey();
     this.apiKey = minted.key;
-    const persisted = await writeConfig({
+    const persisted = await updateConfig({
       key: minted.key,
       key_hint: minted.key_hint,
       account_id: minted.account_id,
       upgrade_url: minted.upgrade_url,
     });
-    const result: ProvisionResult = {
+    const result: MintResult = {
       key_hint: minted.key_hint,
       account_id: minted.account_id,
       upgrade_url: minted.upgrade_url,
@@ -522,6 +538,49 @@ export class VeezeeClient {
         "Could not write ~/.veezee/config in this runtime; the key is held in memory only for this client instance and is lost when it is discarded.";
     }
     return result;
+  }
+
+  /** GET /v1/keys. Lists this account's keys (metadata only, never secrets). Requires a
+   * management token (vzm_...) as apiKey. */
+  async listKeys(args: { account_id?: string } = {}): Promise<KeysListResult> {
+    return this.request("GET", "/v1/keys", { query: { account_id: args.account_id } });
+  }
+
+  /** POST /v1/keys. Creates a new named key on this account; api_key is shown once in the
+   * response, so store it immediately. Requires a management token as apiKey. */
+  async createKey(args: { label?: string; account_id?: string } = {}): Promise<CreateKeyResult> {
+    return this.request("POST", "/v1/keys", { body: { label: args.label, account_id: args.account_id } });
+  }
+
+  /** POST /v1/keys/revoke. Immediately disables a key; requests using it fail auth from then on.
+   * Requires a management token as apiKey. */
+  async revokeKey(args: { key_id: string; account_id?: string }): Promise<RevokeKeyResult> {
+    return this.request("POST", "/v1/keys/revoke", { body: { key_id: args.key_id, account_id: args.account_id } });
+  }
+
+  /** POST /v1/keys/rotate. Issues a new secret for an existing key id; the old secret stops
+   * working immediately. api_key is shown once, so store it immediately. Requires a management
+   * token as apiKey. */
+  async rotateKey(args: { key_id: string; account_id?: string }): Promise<RotateKeyResult> {
+    return this.request("POST", "/v1/keys/rotate", { body: { key_id: args.key_id, account_id: args.account_id } });
+  }
+
+  /** POST /v1/alert. Sets or clears the low-balance email alert threshold; pass threshold: null
+   * to turn it off. Requires a management token as apiKey. */
+  async setBalanceAlert(args: { threshold: number | null; account_id?: string }): Promise<SetBalanceAlertResult> {
+    return this.request("POST", "/v1/alert", { body: { threshold: args.threshold, account_id: args.account_id } });
+  }
+
+  /** POST /v1/device/code. No auth, no body. Starts a device-code login: show user_code and
+   * verification_uri to the human, then poll with pollDeviceToken(). */
+  async createDeviceCode(): Promise<DeviceCodeResult> {
+    return this.request("POST", "/v1/device/code", { auth: false });
+  }
+
+  /** POST /v1/device/token. No auth. Poll with the device_code from createDeviceCode() until
+   * status is "complete"; an expired, consumed, or unknown code throws VeezeeError UNAUTHORIZED. */
+  async pollDeviceToken(args: { device_code: string }): Promise<DeviceTokenResult> {
+    return this.request("POST", "/v1/device/token", { auth: false, body: { device_code: args.device_code } });
   }
 }
 

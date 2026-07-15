@@ -1,6 +1,6 @@
 {
   "name": "@veezee/sdk",
-  "version": "0.4.0",
+  "version": "0.6.0",
   "description": "Typed REST client and CLI for the Veezee API: LinkedIn, Reddit, and X data for AI agents, metered in credits with per-call receipts.",
   "type": "module",
   "license": "MIT",

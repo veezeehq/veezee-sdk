@@ -35,6 +35,7 @@ export const ERROR_CODES = [
   "NOT_FOUND",
   "UNAUTHORIZED",
   "KEY_REQUIRED",
+  "AUTH_REQUIRED",
   "NOT_ENTITLED",
   "INSUFFICIENT_CREDITS",
   "QUOTE_EXCEEDS_MAX_CREDITS",
@@ -193,6 +194,8 @@ export interface RedditGetSubredditPostsArgs {
   sort?: RedditSubredditSort;
   /** Time window for sort=top or controversial. */
   range?: RedditRange;
+  /** Keep the promoted ads Reddit splices into the feed (marked is_promoted). Default drops them. */
+  include_promoted?: boolean;
   /** Cursor from a previous page for older posts. */
   cursor?: string;
   freshness?: Freshness;
@@ -813,7 +816,7 @@ export interface CheckoutResult {
   checkout_url: string;
 }
 
-// --- key minting (self-provisioning: POST /v1/keys/mint, no auth, no body) ---
+// --- key minting (self-minting: POST /v1/keys/mint, no auth, no body) ---
 
 export interface MintKeyFreeTier {
   credits_per_ip_day: number;
@@ -830,7 +833,7 @@ export interface MintKeySetup {
 }
 
 /** POST /v1/keys/mint response body. Mints a free zero-allowance trial key with no auth and
- * no body; see client.mintKey() and client.provision(). */
+ * no body; see client.mintKey() and client.mint(). */
 export interface MintKeyResult {
   key: string;
   /** Masked display form, e.g. "vz_trial_...ab12". Safe to print or log; the raw key is not. */
@@ -844,9 +847,9 @@ export interface MintKeyResult {
   docs: string;
 }
 
-/** Result of client.provision(): ensures the client has a usable key without ever exposing the
+/** Result of client.mint(): ensures the client has a usable key without ever exposing the
  * raw key to the caller beyond what request() needs internally for the Authorization header. */
-export interface ProvisionResult {
+export interface MintResult {
   key_hint: string;
   account_id?: string;
   upgrade_url?: string;
@@ -857,3 +860,67 @@ export interface ProvisionResult {
    * minted key lives only in this client instance's memory and is lost when it is discarded. */
   warning?: string;
 }
+
+// --- key management (GET/POST /v1/keys*, POST /v1/alert; a vzm_ management token required) ---
+
+export interface KeySummary {
+  id: string;
+  scope: string;
+  label: string | null;
+  /** Masked display form, e.g. "vz_live_...ab12". The raw secret is never returned here. */
+  key_hint: string | null;
+  created_at: number;
+}
+
+/** GET /v1/keys response body. */
+export interface KeysListResult {
+  account_id: string;
+  keys: KeySummary[];
+}
+
+/** POST /v1/keys response body. api_key is shown once here; store it immediately. */
+export interface CreateKeyResult {
+  account_id: string;
+  key_id: string;
+  label: string | null;
+  api_key: string;
+}
+
+/** POST /v1/keys/revoke response body. */
+export interface RevokeKeyResult {
+  account_id: string;
+  key_id: string;
+  revoked: true;
+}
+
+/** POST /v1/keys/rotate response body. api_key is shown once here; store it immediately. */
+export interface RotateKeyResult {
+  account_id: string;
+  key_id: string;
+  api_key: string;
+}
+
+/** POST /v1/alert response body. */
+export interface SetBalanceAlertResult {
+  account_id: string;
+  alert_threshold: number | null;
+}
+
+// --- device login (POST /v1/device/code, POST /v1/device/token; no auth) ---
+
+/** POST /v1/device/code response body. */
+export interface DeviceCodeResult {
+  device_code: string;
+  user_code: string;
+  verification_uri: string;
+  /** Seconds until device_code expires. */
+  expires_in: number;
+  /** Minimum seconds to wait between poll attempts. */
+  interval: number;
+}
+
+/** POST /v1/device/token response body: "pending" until the human finishes verification in a
+ * browser, then "complete" with the management token. */
+export type DeviceTokenResult =
+  | { status: "pending"; interval: number }
+  | { status: "complete"; token: string; expires_at: number; email: string };

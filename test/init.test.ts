@@ -1,28 +1,17 @@
 // Tests for the key-first self-provisioning path: config.ts (local persistence),
-// client.provision() (library flow), and the `vz init` CLI command (spawned as a real
+// client.mint() (library flow), and the `vz init` CLI command (spawned as a real
 // child process against a local HTTP mint stub, so these exercise the actual compiled
 // dist-test/src/cli.js end to end, not just the TS source).
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 import { VeezeeClient, VeezeeError } from "../src/client.js";
 import { maskKey, readConfig, resolveApiKey, writeConfig } from "../src/config.js";
 import type { MintKeyResult } from "../src/types.js";
-
-const execFileAsync = promisify(execFile);
-const CLI_PATH = fileURLToPath(new URL("../src/cli.js", import.meta.url));
-
-function jsonResponse(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-}
+import { jsonResponse, runCli, startStubServer, withEnvKey, withTempConfigDir } from "./helpers.js";
 
 function mintResult(overrides: Partial<MintKeyResult> = {}): MintKeyResult {
   return {
@@ -41,66 +30,6 @@ function mintResult(overrides: Partial<MintKeyResult> = {}): MintKeyResult {
     docs: "https://veezee.io/agent-setup",
     ...overrides,
   };
-}
-
-/** Runs a callback with VEEZEE_CONFIG_DIR pointed at a fresh temp dir, cleaning up after. */
-async function withTempConfigDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
-  const dir = await mkdtemp(join(tmpdir(), "veezee-config-"));
-  const prev = process.env.VEEZEE_CONFIG_DIR;
-  process.env.VEEZEE_CONFIG_DIR = dir;
-  try {
-    return await fn(dir);
-  } finally {
-    if (prev === undefined) delete process.env.VEEZEE_CONFIG_DIR;
-    else process.env.VEEZEE_CONFIG_DIR = prev;
-    await rm(dir, { recursive: true, force: true });
-  }
-}
-
-/** Runs a callback with VEEZEE_API_KEY set (or unset), restoring the prior value after. */
-async function withEnvKey<T>(value: string | undefined, fn: () => Promise<T>): Promise<T> {
-  const prev = process.env.VEEZEE_API_KEY;
-  if (value === undefined) delete process.env.VEEZEE_API_KEY;
-  else process.env.VEEZEE_API_KEY = value;
-  try {
-    return await fn();
-  } finally {
-    if (prev === undefined) delete process.env.VEEZEE_API_KEY;
-    else process.env.VEEZEE_API_KEY = prev;
-  }
-}
-
-interface StubServer {
-  baseUrl: string;
-  hits: () => number;
-  close: () => Promise<void>;
-}
-
-async function startStubServer(handler: (req: IncomingMessage, res: ServerResponse) => void): Promise<StubServer> {
-  let count = 0;
-  const server = createServer((req, res) => {
-    count++;
-    handler(req, res);
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  return {
-    baseUrl: `http://127.0.0.1:${port}`,
-    hits: () => count,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
-  };
-}
-
-async function runCli(args: string[], extraEnv: Record<string, string>): Promise<{ code: number; stdout: string; stderr: string }> {
-  const env = { ...process.env, ...extraEnv };
-  delete env.VEEZEE_API_KEY;
-  try {
-    const { stdout, stderr } = await execFileAsync(process.execPath, [CLI_PATH, ...args], { env });
-    return { code: 0, stdout, stderr };
-  } catch (err) {
-    const e = err as { code?: number; stdout?: string; stderr?: string };
-    return { code: e.code ?? 1, stdout: e.stdout ?? "", stderr: e.stderr ?? "" };
-  }
 }
 
 // --- config.ts ---
@@ -148,9 +77,9 @@ test("maskKey keeps the prefix and last 4 chars, hides the middle", () => {
   assert.equal(maskKey("vz_live_ffff"), "vz_live_…ffff");
 });
 
-// --- client.provision() ---
+// --- client.mint() ---
 
-test("client.provision() reuses an explicit apiKey without minting", async () => {
+test("client.mint() reuses an explicit apiKey without minting", async () => {
   await withTempConfigDir(async () => {
     let mintCalls = 0;
     const client = new VeezeeClient({
@@ -160,14 +89,14 @@ test("client.provision() reuses an explicit apiKey without minting", async () =>
         throw new Error("must not mint when a key is already set");
       },
     });
-    const result = await client.provision();
+    const result = await client.mint();
     assert.equal(mintCalls, 0);
     assert.deepEqual(result, { key_hint: "vz_live_…t123", created: false, source: "explicit" });
     assert.equal(client.apiKey, "vz_live_explicit123");
   });
 });
 
-test("client.provision() reuses VEEZEE_API_KEY over minting when no explicit key is set", async () => {
+test("client.mint() reuses VEEZEE_API_KEY over minting when no explicit key is set", async () => {
   await withTempConfigDir(async () => {
     await withEnvKey("vz_live_fromenv1234", async () => {
       let mintCalls = 0;
@@ -177,7 +106,7 @@ test("client.provision() reuses VEEZEE_API_KEY over minting when no explicit key
           throw new Error("must not mint when VEEZEE_API_KEY is already set");
         },
       });
-      const result = await client.provision();
+      const result = await client.mint();
       assert.equal(mintCalls, 0);
       assert.equal(result.created, false);
       assert.equal(result.source, "env");
@@ -186,7 +115,7 @@ test("client.provision() reuses VEEZEE_API_KEY over minting when no explicit key
   });
 });
 
-test("client.provision() mints and persists a key when none is resolvable, and never sends auth on the mint call", async () => {
+test("client.mint() mints and persists a key when none is resolvable, and never sends auth on the mint call", async () => {
   await withTempConfigDir(async () => {
     await withEnvKey(undefined, async () => {
       const minted = mintResult();
@@ -199,7 +128,7 @@ test("client.provision() mints and persists a key when none is resolvable, and n
           return jsonResponse(200, minted);
         },
       });
-      const result = await client.provision();
+      const result = await client.mint();
       assert.equal(seen.path, "/v1/keys/mint");
       assert.equal(seen.method, "POST");
       assert.equal(seen.auth, undefined, "mint must not send an Authorization header");
