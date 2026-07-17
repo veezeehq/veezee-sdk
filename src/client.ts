@@ -51,7 +51,7 @@ import type {
 
 const DEFAULT_BASE_URL = "https://api.veezee.io";
 // Keep in sync with package.json "version"; the test suite asserts they match.
-export const SDK_VERSION = "0.6.0";
+export const SDK_VERSION = "0.6.1";
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_ATTEMPTS = 3;
 const RETRIABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
@@ -305,13 +305,13 @@ export class VeezeeClient {
     throw lastError;
   }
 
-  /** GET /v1/linkedin/resolve-url. Costs 2 credits. Free tier: 20 credits per IP per day on a trial key. */
+  /** GET /v1/linkedin/resolve-url. Costs 2 credits. Free tier: 200 credits per IP per day on a trial key. */
   async resolveUrl(args: ResolveUrlArgs): Promise<UrlResolutionEnvelope> {
     return this.request("GET", "/v1/linkedin/resolve-url", { query: { url: args.url }, idempotent: true });
   }
 
   /** GET /v1/linkedin/profiles. Costs 4 credits base (+2 per section beyond 2, +2 for
-   * realtime). Free tier: 20 credits per IP per day on a trial key. */
+   * realtime). Free tier: 200 credits per IP per day on a trial key. */
   private async getProfile(args: GetProfileArgs): Promise<PersonEnvelope> {
     return this.request("GET", "/v1/linkedin/profiles", {
       query: {
@@ -325,7 +325,7 @@ export class VeezeeClient {
   }
 
   /** GET /v1/linkedin/search. Costs 10 credits for the first 10 results, +1 per further 10.
-   * Free tier: 20 credits per IP per day on a trial key; trial keys cap limit at 10. */
+   * Free tier: 200 credits per IP per day on a trial key; trial keys cap limit at 10. */
   private async searchPeople(args: SearchPeopleArgs = {}): Promise<PeopleSearchEnvelope> {
     return this.request("GET", "/v1/linkedin/search", {
       query: {
@@ -345,7 +345,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/linkedin/companies. Costs 4 credits. Free tier: 20 credits per IP per day on a trial key. */
+  /** GET /v1/linkedin/companies. Costs 4 credits. Free tier: 200 credits per IP per day on a trial key. */
   private async getCompany(args: GetCompanyArgs): Promise<CompanyEnvelope> {
     return this.request("GET", "/v1/linkedin/companies", {
       query: { identifier: args.identifier, freshness: args.freshness, max_credits: args.max_credits },
@@ -353,7 +353,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/linkedin/posts. Costs 4 credits per page. Free tier: 20 credits per IP per day on a trial key. */
+  /** GET /v1/linkedin/posts. Costs 4 credits per page. Free tier: 200 credits per IP per day on a trial key. */
   private async getPosts(args: GetPostsArgs): Promise<PostsEnvelope> {
     return this.request("GET", "/v1/linkedin/posts", {
       query: { identifier: args.identifier, cursor: args.cursor, freshness: args.freshness, max_credits: args.max_credits },
@@ -361,7 +361,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/reddit/search. Costs 6 credits per page. Free tier: 20 credits per IP per day on a trial key. */
+  /** GET /v1/reddit/search. Costs 6 credits per page. Free tier: 200 credits per IP per day on a trial key. */
   private async redditSearch(args: RedditSearchArgs): Promise<RedditSearchEnvelope> {
     return this.request("GET", "/v1/reddit/search", {
       query: {
@@ -377,7 +377,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/reddit/subreddits. Costs 4 credits base (+2 with include_settings). Free tier: 20 credits per IP per day on a trial key. */
+  /** GET /v1/reddit/subreddits. Costs 4 credits base (+2 with include_settings). Free tier: 200 credits per IP per day on a trial key. */
   private async getSubreddit(args: RedditGetSubredditArgs): Promise<SubredditEnvelope> {
     return this.request("GET", "/v1/reddit/subreddits", {
       query: {
@@ -390,7 +390,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/reddit/subreddit-posts. Costs 4 credits per page. Free tier: 20 credits per IP per day on a trial key. */
+  /** GET /v1/reddit/subreddit-posts. Costs 4 credits per page. Free tier: 200 credits per IP per day on a trial key. */
   private async getSubredditPosts(args: RedditGetSubredditPostsArgs): Promise<RedditPostsEnvelope> {
     return this.request("GET", "/v1/reddit/subreddit-posts", {
       query: {
@@ -406,7 +406,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/reddit/users. Costs 4 credits base, +2 per extra section (max 2). Free tier: 20 credits per IP per day on a trial key. */
+  /** GET /v1/reddit/users. Costs 4 credits base, +2 per extra section (max 2). Free tier: 200 credits per IP per day on a trial key. */
   private async getUser(args: RedditGetUserArgs): Promise<RedditUserEnvelope> {
     return this.request("GET", "/v1/reddit/users", {
       query: {
@@ -420,7 +420,7 @@ export class VeezeeClient {
   }
 
   /** GET /v1/reddit/posts. Costs 4 credits for up to 10 ids, +1 per further 10 ids;
-   * +4 credits for detail 'full' (one id only). Free tier: 20 credits per IP per day on a trial key. */
+   * +4 credits for detail 'full' (one id only). Free tier: 200 credits per IP per day on a trial key. */
   private async getPost(args: RedditGetPostArgs): Promise<RedditThreadEnvelope> {
     return this.request("GET", "/v1/reddit/posts", {
       query: {
@@ -436,12 +436,12 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/reddit/resolve-url. Costs 2 credits. Free tier: 20 credits per IP per day on a trial key. */
+  /** GET /v1/reddit/resolve-url. Costs 2 credits. Free tier: 200 credits per IP per day on a trial key. */
   private async redditResolveUrl(args: RedditResolveUrlArgs): Promise<UrlResolutionEnvelope> {
     return this.request("GET", "/v1/reddit/resolve-url", { query: { url: args.url }, idempotent: true });
   }
 
-  /** GET /v1/x/search. Costs 6 credits per page. Free tier: 20 credits per IP per day on a trial key. */
+  /** GET /v1/x/search. Costs 6 credits per page. Free tier: 200 credits per IP per day on a trial key. */
   private async xSearch(args: XSearchArgs): Promise<XSearchEnvelope> {
     return this.request("GET", "/v1/x/search", {
       query: { query: args.query, type: args.type, cursor: args.cursor, freshness: args.freshness, max_credits: args.max_credits },
@@ -449,7 +449,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/x/profiles. Costs 4 credits. Free tier: 20 credits per IP per day on a trial key. */
+  /** GET /v1/x/profiles. Costs 4 credits. Free tier: 200 credits per IP per day on a trial key. */
   private async getXProfile(args: XGetProfileArgs): Promise<XProfileEnvelope> {
     return this.request("GET", "/v1/x/profiles", {
       query: { identifier: args.identifier, by: args.by, freshness: args.freshness, max_credits: args.max_credits },
@@ -457,7 +457,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/x/tweets. Costs 4 credits per page. Free tier: 20 credits per IP per day on a trial key. */
+  /** GET /v1/x/tweets. Costs 4 credits per page. Free tier: 200 credits per IP per day on a trial key. */
   private async getTweets(args: XGetTweetsArgs): Promise<XTweetsEnvelope> {
     return this.request("GET", "/v1/x/tweets", {
       query: {
@@ -472,7 +472,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/x/tweet. Costs 4 credits. Free tier: 20 credits per IP per day on a trial key. */
+  /** GET /v1/x/tweet. Costs 4 credits. Free tier: 200 credits per IP per day on a trial key. */
   private async getTweet(args: XGetTweetArgs): Promise<XTweetEnvelope> {
     return this.request("GET", "/v1/x/tweet", {
       query: { tweet_id: args.tweet_id, freshness: args.freshness, max_credits: args.max_credits },
@@ -480,7 +480,7 @@ export class VeezeeClient {
     });
   }
 
-  /** GET /v1/x/resolve-url. Costs 2 credits. Free tier: 20 credits per IP per day on a trial key. */
+  /** GET /v1/x/resolve-url. Costs 2 credits. Free tier: 200 credits per IP per day on a trial key. */
   private async xResolveUrl(args: XResolveUrlArgs): Promise<UrlResolutionEnvelope> {
     return this.request("GET", "/v1/x/resolve-url", { query: { url: args.url }, idempotent: true });
   }

@@ -14,7 +14,7 @@ Node 20+. Zero runtime dependencies.
 
 - Every call needs a key, and getting one is a single free call: run `vz init` in a shell, or call `await client.mint()`. Both POST `https://api.veezee.io/v1/keys/mint` (no auth, no body, no signup) and store the key in `~/.veezee/config` (0600), never in stdout or a chat transcript.
 - A call with no resolvable key throws `VeezeeError` with `code: "KEY_REQUIRED"` and `mint_url`: self-mint as above, then retry. Key resolution order: explicit `apiKey`/`--key` > `VEEZEE_API_KEY` env > `~/.veezee/config`.
-- The key itself carries no allowance. The free tier is a per-IP, per-day budget (20 credits/day, recent data only, no realtime, first page only), metered against the calling IP.
+- The key itself carries no allowance. The free tier is a per-IP, per-day budget (200 credits/day, recent data only, no realtime, first page only), metered against the calling IP.
 - When the free tier runs out, calls throw a payment-fixable `VeezeeError` carrying `upgrade_url` (give it to your human, no login required). Paying credits the SAME key: nothing to reconfigure, the next call just works.
 - The key spends; signing in adds a management token. `vz login` (browser callback, or `--device` for headless) proves an email and stores a `vzm_` token in `~/.veezee/config`; `client.listKeys/createKey/revokeKey/rotateKey/setBalanceAlert` need that token as `apiKey` and throw `code: "AUTH_REQUIRED"` without one. This is optional and separate from data calls: an agent that only fetches data never needs it.
 

@@ -19,7 +19,7 @@ function mintResult(overrides: Partial<MintKeyResult> = {}): MintKeyResult {
     key_hint: "vz_trial_…e5f6",
     account_id: "acc_test123",
     plan: "trial",
-    free_tier: { credits_per_ip_day: 20, freshness: "recent", first_page_only: true },
+    free_tier: { credits_per_ip_day: 200, freshness: "recent", first_page_only: true },
     upgrade_url: "https://veezee.io/upgrade?account=acc_test123&token=tok_abc",
     setup: {
       env: "export VEEZEE_API_KEY=vz_trial_...",
@@ -283,6 +283,122 @@ test("CLI: `vz init` exits non-zero with a clear message when the mint endpoint 
     const result = await runCli(["init", "--base-url", server.baseUrl], { VEEZEE_CONFIG_DIR: configDir });
     assert.notEqual(result.code, 0);
     assert.match(result.stderr, /Could not mint a key/);
+  } finally {
+    await server.close();
+    await rm(configDir, { recursive: true, force: true });
+  }
+});
+
+// --- CLI: `vz init` is login-aware (design-doc §2.6) ---
+
+test("CLI: `vz init` with a stored management token creates a key on the signed-in account instead of minting", async () => {
+  const created = { account_id: "acc_signedin", key_id: "key_abc123", label: "cli", api_key: "vz_live_" + "a1b2c3".repeat(6) };
+  const seen: { path?: string; method?: string; auth?: string } = {};
+  const server = await startStubServer((req, res) => {
+    seen.path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    seen.method = req.method;
+    seen.auth = req.headers.authorization;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(created));
+  });
+  const configDir = await mkdtemp(join(tmpdir(), "veezee-cli-init-"));
+  try {
+    const result = await runCli(["init", "--base-url", server.baseUrl], { VEEZEE_CONFIG_DIR: configDir, VEEZEE_MGMT_TOKEN: "vzm_live_test123" });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(seen.path, "/v1/keys");
+    assert.equal(seen.method, "POST");
+    assert.equal(seen.auth, "Bearer vzm_live_test123");
+    assert.match(result.stdout, /Created a key on your signed-in account/);
+    assert.ok(!result.stdout.includes(created.api_key), "raw key must never appear in stdout");
+
+    const stored = JSON.parse(await readFile(join(configDir, "config"), "utf8"));
+    assert.equal(stored.key, created.api_key);
+    assert.equal(stored.account_id, created.account_id);
+  } finally {
+    await server.close();
+    await rm(configDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI: `vz init` with no stored management token mints exactly as before", async () => {
+  const minted = mintResult();
+  let mintHits = 0;
+  const server = await startStubServer((req, res) => {
+    const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (path === "/v1/keys/mint") mintHits++;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(minted));
+  });
+  const configDir = await mkdtemp(join(tmpdir(), "veezee-cli-init-"));
+  try {
+    const result = await runCli(["init", "--base-url", server.baseUrl], { VEEZEE_CONFIG_DIR: configDir, VEEZEE_MGMT_TOKEN: "" });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /Minted a free trial key\./);
+    assert.equal(mintHits, 1);
+
+    const stored = JSON.parse(await readFile(join(configDir, "config"), "utf8"));
+    assert.equal(stored.key, minted.key);
+  } finally {
+    await server.close();
+    await rm(configDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI: `vz init` falls back to minting when the stored management token is rejected (401)", async () => {
+  const minted = mintResult();
+  const server = await startStubServer((req, res) => {
+    const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (path === "/v1/keys") {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({ code: "UNAUTHORIZED", message: "Management token is invalid or expired.", doc_url: "https://veezee.io/docs/errors", is_retriable: false })
+      );
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(minted));
+  });
+  const configDir = await mkdtemp(join(tmpdir(), "veezee-cli-init-"));
+  try {
+    const result = await runCli(["init", "--base-url", server.baseUrl], { VEEZEE_CONFIG_DIR: configDir, VEEZEE_MGMT_TOKEN: "vzm_live_stale" });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stderr, /Stored sign-in expired.*vz login/s);
+    assert.match(result.stdout, /Minted a free trial key\./);
+
+    const stored = JSON.parse(await readFile(join(configDir, "config"), "utf8"));
+    assert.equal(stored.key, minted.key);
+  } finally {
+    await server.close();
+    await rm(configDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI: `vz init` with a token whose identity owns several accounts prints the server message and exits non-zero without minting", async () => {
+  let mintHits = 0;
+  const server = await startStubServer((req, res) => {
+    const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (path === "/v1/keys/mint") mintHits++;
+    if (path === "/v1/keys") {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          code: "INVALID_INPUT",
+          message: "This identity owns several accounts; pass account_id. Try acc_1 or acc_2.",
+          doc_url: "https://veezee.io/docs/errors",
+          is_retriable: false,
+        })
+      );
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({}));
+  });
+  const configDir = await mkdtemp(join(tmpdir(), "veezee-cli-init-"));
+  try {
+    const result = await runCli(["init", "--base-url", server.baseUrl], { VEEZEE_CONFIG_DIR: configDir, VEEZEE_MGMT_TOKEN: "vzm_live_multi" });
+    assert.notEqual(result.code, 0);
+    assert.match(result.stderr, /several accounts/);
+    assert.equal(mintHits, 0, "must not fall back to minting on INVALID_INPUT");
   } finally {
     await server.close();
     await rm(configDir, { recursive: true, force: true });

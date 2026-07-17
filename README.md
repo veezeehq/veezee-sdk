@@ -1,8 +1,8 @@
 # @veezee/sdk
 
-Typed REST client and CLI for the [Veezee API](https://veezee.io): LinkedIn, Reddit, and X (formerly Twitter) data for AI agents, metered in credits with per-call receipts. Zero runtime dependencies, built on Node 20's global `fetch`. Current version: 0.6.0.
+Typed REST client and CLI for the [Veezee API](https://veezee.io): LinkedIn, Reddit, and X (formerly Twitter) data for AI agents, metered in credits with per-call receipts. Zero runtime dependencies, built on Node 20's global `fetch`. Current version: 0.6.1.
 
-The key spends; signing in adds a management token for key management. `vz init` mints a key with no signup: that key alone is enough to call every data endpoint. `vz login` is a separate, optional step that proves an email and stores a `vzm_` management token for listing, creating, revoking, and rotating keys, and for setting a low-balance alert.
+The key spends; signing in adds a management token for key management. `vz init` mints a key with no signup: that key alone is enough to call every data endpoint. `vz login` is a separate, optional step that proves an email and stores a `vzm_` management token for listing, creating, revoking, and rotating keys, and for setting a low-balance alert. The first sign-in that confirms an email claimed on a trial key also adds a one-time 10,000-credit grant (once per email, once per key), spent after the free daily budget.
 
 ## Install
 
@@ -31,7 +31,7 @@ const profile = await client.linkedin.getProfile({ identifier: "williamhgates" }
 console.log(profile.common.full_name, profile.common.headline);
 ```
 
-`mint()` is idempotent: it reuses `VEEZEE_API_KEY` or `~/.veezee/config` if either already has a key, and only mints a new one when neither does. The trial key itself carries no balance; the free tier is a per-IP, per-day allowance (20 credits/day, recent data, first page only) checked against the calling IP, not the key. Outgrow it and a call fails with `TRIAL_CAP_EXCEEDED` carrying `upgrade_url`: buy credits at [veezee.io/upgrade](https://veezee.io/upgrade) (no login required) and they land on the same key you already have. Nothing to reconfigure: same key, same config file, same code, now with a real balance.
+`mint()` is idempotent: it reuses `VEEZEE_API_KEY` or `~/.veezee/config` if either already has a key, and only mints a new one when neither does. The trial key itself carries no balance; the free tier is a per-IP, per-day allowance (200 credits/day, recent data, first page only) checked against the calling IP, not the key. Claiming the key adds a free balance on top: attach an email, confirm it by signing in at [veezee.io/login](https://veezee.io/login), and the account gets a one-time 10,000-credit grant (once per email, once per key) that spends at the same trial limits after each day's free allowance is used. Outgrow both and a call fails with `TRIAL_CAP_EXCEEDED` carrying `upgrade_url`: buy credits at [veezee.io/upgrade](https://veezee.io/upgrade) (no login required) and they land on the same key you already have. Nothing to reconfigure: same key, same config file, same code, now with a real balance.
 
 You can skip `vz init` and pass a key directly instead:
 
@@ -150,7 +150,7 @@ Add `--json` on any command for machine-readable output (the raw envelope; error
 
 ## Agent skills
 
-The package ships six installable SKILL.md packs under `skills/`: prospect-enrich, candidate-sourcing, company-enrichment, account-research, post-voice-research, and reddit-monitoring. After `npm install @veezee/sdk`, add them to your agent with the [skills CLI](https://skills.sh) local-path syntax:
+The package ships eight installable SKILL.md packs under `skills/`: prospect-enrich, candidate-sourcing, company-enrichment, account-research, post-voice-research, reddit-monitoring, launch-sentiment-sweep, and outreach-list-builder. After `npm install @veezee/sdk`, add them to your agent with the [skills CLI](https://skills.sh) local-path syntax:
 
 ```
 npx skills add ./node_modules/@veezee/sdk/skills

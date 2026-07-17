@@ -32,7 +32,7 @@ const HELP = `${bold("veezee")} - CLI for the Veezee API (LinkedIn, Reddit, and 
 
 Every call needs a key. Run 'vz init' once to mint a free trial key and store
 it in ~/.veezee/config; every command below then works with no extra flags.
-Free tier: 20 credits/IP/day, recent data, first page only. Buy credits any
+Free tier: 200 credits/IP/day, recent data, first page only. Buy credits any
 time at https://veezee.io/upgrade; that upgrade credits the same key.
 The key spends; signing in adds a management token for key management.
 
@@ -41,7 +41,8 @@ USAGE
   vz <command> ...                   vz is the same CLI, three keystrokes shorter
 
 COMMANDS
-  init [--force]                     mint a free trial key and store it locally (idempotent)
+  init [--force]                     mint a free trial key and store it locally (idempotent);
+                                      signed in (vz login)? creates the key on your account instead
   linkedin profile get <identifier>  fetch a person's LinkedIn profile
   linkedin search [flags]            search people on LinkedIn
   linkedin company get <identifier>  fetch a company's LinkedIn page
@@ -225,7 +226,10 @@ async function requireMgmtToken(explicitKeyFlag: string | undefined): Promise<st
   return resolved.token;
 }
 
-/** `vz init`: mint (or reuse) a key and store it in ~/.veezee/config. Never prints the raw key. */
+/** `vz init`: mint (or reuse) a key and store it in ~/.veezee/config. Never prints the raw key.
+ * Signed in (a stored/env vzm_ management token resolves)? create the key on that account
+ * instead of minting a fresh one, so `vz login` then `vz init` doesn't end up owning two
+ * accounts. A rejected token falls back to the mint path with one stderr note. */
 async function runInit(client: VeezeeClient, existing: ResolvedKey | null, opts: { force: boolean; asJson: boolean }): Promise<void> {
   const path = await configFilePath();
 
@@ -241,6 +245,43 @@ async function runInit(client: VeezeeClient, existing: ResolvedKey | null, opts:
       process.stdout.write(`Run 'vz init --force' to mint a new key instead.\n`);
     }
     return;
+  }
+
+  const mgmtToken = await resolveMgmtToken(undefined);
+  if (mgmtToken) {
+    try {
+      const email = (await readConfig())?.email;
+      const mgmtClient = new VeezeeClient({ apiKey: mgmtToken.token, baseUrl: client.baseUrl, userAgent: client.userAgent });
+      const created = await mgmtClient.createKey({ label: "cli" });
+      const key_hint = maskKey(created.api_key);
+      // upgrade_url absent: the mgmt response doesn't carry one, and inventing one would be wrong;
+      // clear any stale value a prior mint may have left (updateConfig only merges, doesn't reset).
+      const persisted = await updateConfig({ key: created.api_key, key_hint, account_id: created.account_id, upgrade_url: undefined });
+      if (!persisted) {
+        process.stderr.write(`Created a key but could not write ${path}. Fix permissions on its directory and run 'vz init' again.\n`);
+        process.exit(1);
+      }
+      if (opts.asJson) {
+        printJson({ created: true, key_hint, account_id: created.account_id, config_path: path });
+      } else {
+        process.stdout.write(`Created a key on your signed-in account${email ? ` (${email})` : ""}.\n`);
+        process.stdout.write(`Key: ${key_hint}\n`);
+        process.stdout.write(`Config: ${path}\n`);
+      }
+      return;
+    } catch (err) {
+      if (err instanceof VeezeeError && (err.code === "UNAUTHORIZED" || err.code === "AUTH_REQUIRED")) {
+        process.stderr.write(`Stored sign-in expired; minted a fresh key instead. Run 'vz login' to sign in again.\n`);
+        // fall through to the mint path below
+      } else if (err instanceof VeezeeError) {
+        // e.g. INVALID_INPUT when the identity owns several accounts: never guess one.
+        process.stderr.write(`${err.message}\n`);
+        process.exit(exitCodeFor(err));
+      } else {
+        process.stderr.write(`Could not create a key: ${err instanceof Error ? err.message : String(err)}\n`);
+        process.exit(1);
+      }
+    }
   }
 
   let minted: MintKeyResult;
