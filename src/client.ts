@@ -51,7 +51,7 @@ import type {
 
 const DEFAULT_BASE_URL = "https://api.veezee.io";
 // Keep in sync with package.json "version"; the test suite asserts they match.
-export const SDK_VERSION = "0.6.1";
+export const SDK_VERSION = "0.7.0";
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_ATTEMPTS = 3;
 const RETRIABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
