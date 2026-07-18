@@ -22,7 +22,7 @@ The free tier covers only a handful of companies, so a real batch needs paid cre
    - Clean LinkedIn company URL or slug (the part after `/company/`): go straight to step 2.
    - Website domain (e.g. `acme.com`): also go straight to step 2; `get_company` accepts a domain directly.
    - Dirty or ambiguous LinkedIn URL (trackers, redirects, shortened): `resolve_url` first, then use the returned handle.
-   - Only an approximate company name, no URL or domain: `get_company` does not search by name, so ask the user for the company's website domain (the most reliable identifier) or LinkedIn URL. `search_people` with a `current_company` filter resolves company names, but it needs `keywords` too and returns people, not the company record.
+   - Only an approximate company name, no URL or domain: `get_company` does not search by name, so ask the user for the company's website domain (the most reliable identifier) or LinkedIn URL. `search_people` with a `current_company` filter matches company names natively (fuzzy, typo-tolerant), but it needs `keywords` too and returns people, not the company record.
 2. `get_company` with the identifier. A domain identifier quotes base price plus a resolution surcharge (set `max_credits` accordingly); once a domain has been resolved before, that surcharge is refunded at settlement, so known domains settle at the base price. A domain that cannot be verified to a company returns `INVALID_INPUT` with the closest matches instead of a guessed company.
 3. Record name, description, industry, employee count, headquarters, website, founding year, and specialities. Every response carries `usage` with the exact credits charged; free trial-key responses also carry `free_tier_hint` saying what budget the call drew from.
 
